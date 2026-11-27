@@ -13,6 +13,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const { channelsFor } = require('../config/notificationChannels');
 
 let messaging; // undefined = not initialised yet, null = disabled
 function getMessaging() {
@@ -32,6 +33,11 @@ function getMessaging() {
   }
   return messaging;
 }
+
+// GET /push/status — whether push is switched on for LifeKit (Firebase set up)
+router.get('/status', (req, res) => {
+  res.json({ available: !!getMessaging() });
+});
 
 // POST /push/register — save this device's FCM token for the signed-in user
 router.post('/register', authenticateToken, async (req, res) => {
@@ -82,6 +88,13 @@ router.post('/dispatch', async (req, res) => {
   }
   const record = req.body?.record;
   if (!record?.user_id) return res.status(400).json({ error: 'record.user_id required' });
+
+  // Category + the user's preferences decide whether this one is pushed.
+  const { data: prof } = await supabaseAdmin
+    .from('profiles').select('notification_prefs').eq('id', record.user_id).maybeSingle();
+  if (!channelsFor(record.type, prof?.notification_prefs).push) {
+    return res.json({ sent: 0, reason: 'muted by preferences' });
+  }
 
   const fcm = getMessaging();
   if (!fcm) return res.json({ sent: 0, reason: 'push not configured' });

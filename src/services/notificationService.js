@@ -5,32 +5,9 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { getUserLang } = require('../utils/translate');
 const emailService = require('./emailService');
+const { channelsFor } = require('../config/notificationChannels');
 
 const APP_WEB_URL = process.env.APP_WEB_URL || 'https://www.lifekithub.com';
-
-const EMAIL_ENABLED_TYPES = new Set([
-  'swap_proposal',
-  'swap_accepted',
-  'swap_declined',
-  'booking_request',
-  'booking_update',
-  'booking_completed',
-  'booking_dispute',
-  'booking_overdue_nudge',
-  'we_miss_you',
-  'trial_warning_7d',
-  'trial_warning_3d',
-  'trial_warning_1d',
-  'trial_expired',
-  'ai_nudge_no_services',
-  'ai_nudge_inactive',
-]);
-
-function matchesEmailType(type) {
-  if (EMAIL_ENABLED_TYPES.has(type)) return true;
-  if (type && type.startsWith('trial_warning_')) return true;
-  return false;
-}
 
 function defaultActionUrl(type, referenceId) {
   if (!referenceId) return APP_WEB_URL;
@@ -53,7 +30,7 @@ function defaultActionUrl(type, referenceId) {
 async function loadProfile(userId) {
   const { data, error } = await supabaseAdmin
     .from('profiles')
-    .select('email, full_name, language, email_notifications_enabled')
+    .select('email, full_name, language, email_notifications_enabled, notification_prefs')
     .eq('id', userId)
     .single();
 
@@ -91,12 +68,14 @@ async function notifyUser({
     console.error(`[notificationService] DB insert failed for ${userId}:`, err.message);
   }
 
-  if (skipEmail || !matchesEmailType(type)) return;
+  if (skipEmail) return;
 
   try {
     const profile = await loadProfile(userId);
     if (!profile?.email) return;
-    if (profile.email_notifications_enabled === false) return;
+    // Category + the user's preferences decide whether this one is emailed
+    // (see config/notificationChannels.js). Push is decided in /push/dispatch.
+    if (!channelsFor(type, profile.notification_prefs, profile.email_notifications_enabled).email) return;
 
     const lang = getUserLang(profile);
     const url = actionUrl || defaultActionUrl(type, referenceId);
@@ -128,5 +107,4 @@ async function notifyUsers(notifications) {
 module.exports = {
   notifyUser,
   notifyUsers,
-  matchesEmailType,
 };

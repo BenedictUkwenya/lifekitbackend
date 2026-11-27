@@ -4,6 +4,7 @@ const router = express.Router();
 // CHANGE 1: Import supabaseAdmin to bypass RLS for updates
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { heldInApp } = require('../config/payments');
+const { describePrefs, CATEGORIES } = require('../config/notificationChannels');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateText } = require('../utils/autoTranslate');
 const { getDeletionBlocker, deleteAccount } = require('../services/accountDeletionService');
@@ -209,6 +210,56 @@ router.put('/profile', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('Unexpected profile update error:', error.message);
     res.status(500).json({ error: 'Internal server error during profile update.' });
+  }
+});
+
+// =============================================================================
+// NOTIFICATION PREFERENCES (which categories go by push / email)
+// =============================================================================
+router.get('/notification-prefs', authenticateToken, async (req, res) => {
+  try {
+    const { data } = await supabaseAdmin
+      .from('profiles').select('notification_prefs, email_notifications_enabled')
+      .eq('id', req.user.id).maybeSingle();
+    const prefs = data?.notification_prefs || {};
+    res.json({
+      email_master: data?.email_notifications_enabled !== false,
+      push_master: prefs.push_master !== false,
+      categories: describePrefs(prefs),
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Could not load notification settings.' });
+  }
+});
+
+router.put('/notification-prefs', authenticateToken, async (req, res) => {
+  const { push = {}, email = {}, push_master, email_master } = req.body || {};
+  try {
+    const { data } = await supabaseAdmin
+      .from('profiles').select('notification_prefs').eq('id', req.user.id).maybeSingle();
+    const prefs = { ...(data?.notification_prefs || {}) };
+    prefs.push = { ...(prefs.push || {}) };
+    prefs.email = { ...(prefs.email || {}) };
+    // Only known categories, only booleans.
+    for (const cat of Object.keys(CATEGORIES)) {
+      if (typeof push[cat] === 'boolean') prefs.push[cat] = push[cat];
+      if (typeof email[cat] === 'boolean') prefs.email[cat] = email[cat];
+    }
+    if (typeof push_master === 'boolean') prefs.push_master = push_master;
+    const update = { notification_prefs: prefs };
+    if (typeof email_master === 'boolean') update.email_notifications_enabled = email_master;
+    const { data: saved, error } = await supabaseAdmin
+      .from('profiles').update(update).eq('id', req.user.id)
+      .select('notification_prefs, email_notifications_enabled').single();
+    if (error) throw error;
+    res.json({
+      email_master: saved.email_notifications_enabled !== false,
+      push_master: saved.notification_prefs?.push_master !== false,
+      categories: describePrefs(saved.notification_prefs),
+    });
+  } catch (error) {
+    console.error('Notification prefs save error:', error.message);
+    res.status(500).json({ error: 'Could not save notification settings.' });
   }
 });
 
