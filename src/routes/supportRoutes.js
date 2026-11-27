@@ -12,6 +12,20 @@ router.post('/', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Subject and message are required' });
     }
 
+    // A double tap sent the same ticket twice: an identical ticket from the
+    // same user within a minute returns the existing one instead.
+    const since = new Date(Date.now() - 60 * 1000).toISOString();
+    const { data: dupe } = await supabaseAdmin
+      .from('support_tickets')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('subject', subject)
+      .eq('message', message)
+      .gte('created_at', since)
+      .limit(1)
+      .maybeSingle();
+    if (dupe) return res.status(201).json({ ticket: dupe, duplicate: true });
+
     const { data, error } = await supabaseAdmin
       .from('support_tickets')
       .insert({
