@@ -153,7 +153,11 @@ router.put('/profile', authenticateToken, async (req, res) => {
     // 1. Prepare Data
     const updateData = { id: userId };
 
-    if (full_name !== undefined) updateData.full_name = full_name;
+    if (full_name !== undefined) {
+      const name = String(full_name ?? '').trim();
+      if (!name) return res.status(400).json({ error: 'Please enter your name.' });
+      updateData.full_name = name;
+    }
     if (profile_picture_url !== undefined) updateData.profile_picture_url = profile_picture_url;
     if (username !== undefined) updateData.username = username;
     if (phone_number !== undefined) updateData.phone_number = phone_number;
@@ -182,16 +186,19 @@ router.put('/profile', authenticateToken, async (req, res) => {
       }
     }
 
-    // 3. Perform Upsert
-    const { data, error } = await supabaseAdmin
-      .from('profiles')
-      .upsert(updateData)
-      .select()
-      .single();
+    // 3. Existing profile: UPDATE only the sent fields. An upsert checks NOT
+    // NULL columns on its INSERT half even when the row exists, so a
+    // photo-only save ({ profile_picture_url }) failed with
+    // 'null value in column "full_name"'. New profiles still upsert.
+    const { id: _id, ...fields } = updateData;
+    const { data, error } = existing
+      ? await supabaseAdmin.from('profiles').update(fields).eq('id', userId).select().single()
+      : await supabaseAdmin.from('profiles').upsert(updateData).select().single();
 
     if (error) {
       console.error('Supabase profile update error:', error.message);
-      return res.status(400).json({ error: error.message });
+      // Don't show raw database messages to users.
+      return res.status(400).json({ error: 'Could not save your profile. Please try again.' });
     }
 
     res.status(200).json({

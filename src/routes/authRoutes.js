@@ -270,16 +270,18 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // 3. Create or Update profile (Existing logic...)
-    const { error: profileError } = await supabase
+    // 3. Make sure a profile exists — create it only if missing. Never
+    // overwrite: re-writing the sign-up name on every login would undo a
+    // name changed in Edit Profile (and full_name may not be null).
+    const { error: profileError } = await supabaseAdmin
       .from('profiles')
       .upsert(
-        { 
-          id: data.user.id, 
-          email: data.user.email, 
-          full_name: data.user.user_metadata.full_name || null 
+        {
+          id: data.user.id,
+          email: data.user.email,
+          full_name: data.user.user_metadata?.full_name || 'LifeKit User',
         },
-        { onConflict: 'id' }
+        { onConflict: 'id', ignoreDuplicates: true }
       );
 
     if (profileError && profileError.code !== 'PGRST116') {
