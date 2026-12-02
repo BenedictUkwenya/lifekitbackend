@@ -81,7 +81,7 @@ function finishOtpSendGuard(email, { sent } = { sent: false }) {
  * Handles user registration with a pre-signup duplicate email check.
  */
 router.post('/signup', emailLimiter, async (req, res) => {
-  let { email, password, confirm_password, full_name, is_provider_signup, is_web_signup, language } = req.body;
+  let { email, password, confirm_password, full_name, is_provider_signup, is_web_signup, language, age_confirmed } = req.body;
   const lang = normalizeLang(language);
 
   // --- SANITIZATION ---
@@ -162,6 +162,8 @@ router.post('/signup', emailLimiter, async (req, res) => {
               email: email,
               full_name: full_name,
               language: lang,
+              // Brief task 5: the sign-up form's "I am 18 or over" tick box.
+              ...(age_confirmed === true && { age_confirmed_at: new Date().toISOString() }),
               is_service_provider: isEarlyAdopterProvider ? true : false,
               subscription_tier: isEarlyAdopterProvider ? 'pro' : 'free',
               is_founding_member: true,

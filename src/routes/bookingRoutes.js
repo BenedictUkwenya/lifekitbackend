@@ -20,6 +20,7 @@ const {
   disputeWindow,
 } = require('../services/bookingRules');
 const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
+const { getAccountChecks } = require('../services/accountChecks');
 
 /** Dispute photos must be ones this user uploaded through /storage/upload/disputes. */
 function cleanDisputePhotos(photos, userId) {
@@ -187,6 +188,24 @@ router.post('/', authenticateToken, async (req, res) => {
 
   if (!service_id || !scheduled_time || total_price === undefined) {
     return res.status(400).json({ error: 'Service ID, scheduled time, and price are required.' });
+  }
+
+  // Brief task 5: email, phone and 18+ before the first booking.
+  try {
+    const { customer_checks_required: required } = await getSettings();
+    if (required) {
+      const checks = await getAccountChecks(clientId);
+      if (!checks.customer_ready) {
+        return res.status(403).json({
+          error: 'Please confirm your phone number and age before booking.',
+          code: 'account_checks_required',
+          missing: checks.missing_customer,
+        });
+      }
+    }
+  } catch (e) {
+    console.error('Account check failed:', e.message);
+    return res.status(503).json({ error: 'Could not check your account. Please try again.' });
   }
 
   let walletId = null;
@@ -870,7 +889,7 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
         // the provider, so simultaneous confirmations can't pay twice.
         const { data: justCompleted } = await supabaseAdmin
           .from('bookings')
-          .update({ status: BOOKING_STATUS.COMPLETED })
+          .update({ status: BOOKING_STATUS.COMPLETED, completed_at: new Date().toISOString() })
           .eq('id', id)
           .in('status', [BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION])
           .select('id')

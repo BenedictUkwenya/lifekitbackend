@@ -3,7 +3,12 @@
   "builds": [
     {
       "src": "index.js",
-      "use": "@vercel/node"
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "assets/fonts/**"
+        ]
+      }
     }
   ],
   "routes": [
@@ -28,6 +33,14 @@
     {
       "path": "/cron/check-bookings",
       "schedule": "0 11 * * *"
+    },
+    {
+      "path": "/cron/payouts",
+      "schedule": "0 6 * * 1-5"
+    },
+    {
+      "path": "/cron/certificates",
+      "schedule": "0 7 * * *"
     }
   ]
 }

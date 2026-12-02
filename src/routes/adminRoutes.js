@@ -12,7 +12,12 @@ const { settle, PaymentNotAvailableError } = require('../services/paymentGateway
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 // ADDED: subMonths and format are needed for the charts
 const { startOfMonth, startOfWeek, startOfYear, subMonths, format } = require('date-fns');
-const { translateText } = require('../utils/autoTranslate');
+const { translateText, translateFields } = require('../utils/autoTranslate');
+const { getAccountChecks } = require('../services/accountChecks');
+const { namesMatch, formatIban, certificateState, bulkTransferCsv } = require('../services/compliance');
+const {
+  buildDailyPayouts, markBatchSent, releaseHeldPayouts, restoreCertificateListings,
+} = require('../services/payouts');
 
 // ── i18n helpers ──────────────────────────────────────────────────────────────
 function getLang(req) {
@@ -783,7 +788,11 @@ router.post('/disputes/:bookingId/resolve', async (req, res) => {
     const newStatus = verdict === 'refund_client' ? BOOKING_STATUS.REFUNDED : BOOKING_STATUS.COMPLETED;
     const { data: claimed } = await supabaseAdmin
       .from('bookings')
-      .update({ status: newStatus, updated_at: new Date().toISOString() })
+      .update({
+        status: newStatus,
+        updated_at: new Date().toISOString(),
+        ...(newStatus === BOOKING_STATUS.COMPLETED && { completed_at: new Date().toISOString() }),
+      })
       .eq('id', bookingId).eq('status', BOOKING_STATUS.DISPUTED)
       .select('id').maybeSingle();
     if (!claimed) {
@@ -941,4 +950,631 @@ router.delete('/category-requests/:id/reject', async (req, res) => {
 });
 
 // THIS MUST BE THE LAST LINE
+// ── Provider verification queue (brief tasks 6 and 10) ───────────────────
+// GET /admin/verifications?status=pending|review|approved|rejected|all
+// One row per provider: checklist, identity result (name, document, scores).
+// "review" = Didit asked for a human look at the identity check.
+router.get('/verifications', async (req, res) => {
+  const filter = String(req.query.status || 'pending');
+  try {
+    let userIds;
+    if (filter === 'payout') {
+      // Bank account added or changed (name mismatches first in the list).
+      const { data } = await supabaseAdmin.from('payout_accounts').select('user_id').eq('status', 'pending');
+      userIds = [...new Set((data || []).map((r) => r.user_id))];
+    } else if (filter === 'documents') {
+      // New skills proof or a renewed certificate from an approved provider.
+      const { data } = await supabaseAdmin.from('provider_documents').select('user_id')
+        .eq('status', 'pending').in('kind', ['skill_proof', 'criminal_record']);
+      userIds = [...new Set((data || []).map((r) => r.user_id))];
+    } else if (filter === 'review') {
+      const { data } = await supabaseAdmin.from('identity_verifications').select('user_id').eq('status', 'review');
+      userIds = [...new Set((data || []).map((r) => r.user_id))];
+    } else {
+      let q = supabaseAdmin.from('profiles').select('id');
+      if (filter !== 'all') q = q.eq('provider_review_status', filter);
+      else q = q.neq('provider_review_status', 'none');
+      const { data } = await q.order('provider_submitted_at', { ascending: true }).limit(200);
+      userIds = (data || []).map((r) => r.id);
+    }
+    if (userIds.length === 0) return res.json([]);
+
+    const [{ data: profiles }, { data: idvs }] = await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, email, profile_picture_url, verified_phone, phone_verified_at, age_confirmed_at, provider_review_status, provider_review_reason, provider_submitted_at, provider_reviewed_at, created_at')
+        .in('id', userIds),
+      supabaseAdmin
+        .from('identity_verifications')
+        .select('id, user_id, status, didit_status, full_name, date_of_birth, document_type, document_number, nationality, issuing_state, document_expires_on, liveness_score, face_match_score, warnings, session_id, decided_at, created_at')
+        .in('user_id', userIds)
+        .order('created_at', { ascending: false }),
+    ]);
+    const latestIdv = {};
+    (idvs || []).forEach((r) => { if (!latestIdv[r.user_id]) latestIdv[r.user_id] = r; });
+    const compliance = await complianceFor(userIds);
+
+    const now = new Date();
+    const rows = await Promise.all((profiles || []).map(async (p) => {
+      const checks = await getAccountChecks(p.id);
+      const idv = latestIdv[p.id] || null;
+      return {
+        ...p,
+        ...compliance[p.id],
+        checks,
+        email_confirmed: checks.steps.email,
+        identity: idv,
+        // Profile name vs name on the ID: Grace should look twice when they differ.
+        name_matches_id: idv?.full_name ? namesMatch(idv.full_name, p.full_name) : null,
+        working_days_waiting: p.provider_submitted_at ? workingDaysBetween(p.provider_submitted_at, now) : null,
+      };
+    }));
+    rows.sort((a, b) => String(a.provider_submitted_at || a.created_at).localeCompare(String(b.provider_submitted_at || b.created_at)));
+    res.json(rows);
+  } catch (error) {
+    console.error('Admin verifications error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/verifications/:userId/decision  { decision: approve|reject, reason }
+router.post('/verifications/:userId/decision', async (req, res) => {
+  const { userId } = req.params;
+  const decision = req.body?.decision;
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 1000) : '';
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Invalid decision.' });
+  if (decision === 'reject' && reason.length < 5) {
+    return res.status(400).json({ error: 'Give the provider a reason so they can fix it.' });
+  }
+  try {
+    if (decision === 'approve') {
+      const checks = await getAccountChecks(userId);
+      if (!checks.steps.identity) {
+        return res.status(409).json({ error: 'Approve or wait for the identity check first.', code: 'identity_not_approved' });
+      }
+      const missing = checks.missing_provider.filter((k) => k !== 'review');
+      if (missing.length) {
+        return res.status(409).json({ error: `Steps not finished: ${missing.join(', ')}.`, code: 'steps_missing', missing });
+      }
+      const now = new Date().toISOString();
+      await supabaseAdmin.from('provider_documents')
+        .update({ status: 'approved', reviewed_at: now, reviewed_by: req.user?.id || null })
+        .eq('user_id', userId).eq('status', 'pending');
+      await supabaseAdmin.from('payout_accounts')
+        .update({ status: 'approved', reason: null, reviewed_at: now, reviewed_by: req.user?.id || null })
+        .eq('user_id', userId).eq('status', 'pending');
+      await releaseHeldPayouts(userId);
+      await restoreCertificateListings(userId);
+    }
+    const { data: updated, error } = await supabaseAdmin
+      .from('profiles')
+      .update({
+        provider_review_status: decision === 'approve' ? 'approved' : 'rejected',
+        provider_review_reason: decision === 'reject' ? reason : null,
+        provider_reviewed_at: new Date().toISOString(),
+        provider_reviewed_by: req.user?.id || null,
+      })
+      .eq('id', userId)
+      .select('id').maybeSingle();
+    if (error) throw error;
+    if (!updated) return res.status(404).json({ error: 'Provider not found.' });
+
+    await supabaseAdmin.from('notifications').insert({
+      user_id: userId,
+      title: decision === 'approve' ? 'You are verified 🎉' : 'Verification needs changes',
+      message: decision === 'approve'
+        ? 'Your provider account is approved. You can now publish your services.'
+        : `Your verification was not approved: ${reason}`,
+      type: 'provider_verification',
+      is_read: false,
+    });
+    res.json({ ok: true, status: decision === 'approve' ? 'approved' : 'rejected' });
+  } catch (error) {
+    console.error('Verification decision error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/identity/:id/decision  { decision: approve|reject }
+// For identity checks Didit sent to manual review.
+router.post('/identity/:id/decision', async (req, res) => {
+  const decision = req.body?.decision;
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Invalid decision.' });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('identity_verifications')
+      .update({ status: decision === 'approve' ? 'approved' : 'rejected', decided_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .in('status', ['review', 'pending'])
+      .select('id, status').maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(409).json({ error: 'This identity check is already decided.' });
+    res.json({ ok: true, ...data });
+  } catch (error) {
+    console.error('Identity decision error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+// ══ Brief task 10: Grace's remaining queues ══════════════════════════════
+
+const DOCS_BUCKET = 'provider_docs';
+async function docUrl(path, seconds = 600) {
+  if (!path) return null;
+  const { data } = await supabaseAdmin.storage.from(DOCS_BUCKET).createSignedUrl(path, seconds);
+  return data?.signedUrl || null;
+}
+
+async function notify(userId, title, message, type, referenceId = null) {
+  try {
+    await supabaseAdmin.from('notifications').insert({
+      user_id: userId, title, message, type, reference_id: referenceId, is_read: false,
+    });
+  } catch (e) {
+    console.warn('Admin notify failed:', e.message);
+  }
+}
+
+/** Documents, payout account and agreement for the providers in a queue. */
+async function complianceFor(userIds) {
+  const [{ data: docs }, { data: accounts }, { data: agreements }] = await Promise.all([
+    supabaseAdmin.from('provider_documents').select('*').in('user_id', userIds)
+      .neq('status', 'superseded').order('created_at', { ascending: false }),
+    supabaseAdmin.from('payout_accounts').select('*').in('user_id', userIds),
+    supabaseAdmin.from('provider_agreements').select('id, user_id, version, full_name, id_number, signed_at')
+      .in('user_id', userIds).order('version', { ascending: false }),
+  ]);
+  const out = {};
+  for (const id of userIds) out[id] = { documents: [], payout_account: null, agreement: null };
+  await Promise.all((docs || []).map(async (d) => {
+    out[d.user_id]?.documents.push({ ...d, url: await docUrl(d.storage_path), storage_path: undefined });
+  }));
+  for (const a of accounts || []) if (out[a.user_id]) out[a.user_id].payout_account = { ...a, iban: formatIban(a.iban) };
+  for (const a of agreements || []) if (out[a.user_id] && !out[a.user_id].agreement) out[a.user_id].agreement = a;
+  return out;
+}
+
+// ── Documents and payout accounts (tasks 6 and 7) ────────────────────────
+// POST /admin/documents/:id/decision  { decision: approve|reject, reason }
+router.post('/documents/:id/decision', async (req, res) => {
+  const decision = req.body?.decision;
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Invalid decision.' });
+  if (decision === 'reject' && reason.length < 5) return res.status(400).json({ error: 'Give the provider a reason.' });
+  try {
+    const { data: doc, error } = await supabaseAdmin.from('provider_documents')
+      .update({
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        reason: decision === 'reject' ? reason : null,
+        reviewed_at: new Date().toISOString(),
+        reviewed_by: req.user?.id || null,
+      })
+      .eq('id', req.params.id).in('status', ['pending', 'approved', 'rejected'])
+      .select('id, user_id, kind').maybeSingle();
+    if (error) throw error;
+    if (!doc) return res.status(404).json({ error: 'Document not found.' });
+    let restored = 0;
+    if (decision === 'approve' && doc.kind === 'criminal_record') restored = await restoreCertificateListings(doc.user_id);
+    if (decision === 'reject') {
+      await notify(doc.user_id, 'Document not accepted', `Please upload it again: ${reason}`, 'provider_document', doc.id);
+    }
+    res.json({ ok: true, restored_listings: restored });
+  } catch (error) {
+    console.error('Document decision error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /admin/documents/:id/url — fresh link to any provider document
+router.get('/documents/:id/url', async (req, res) => {
+  const { data } = await supabaseAdmin.from('provider_documents').select('storage_path').eq('id', req.params.id).maybeSingle();
+  if (!data) return res.status(404).json({ error: 'Document not found.' });
+  res.json({ url: await docUrl(data.storage_path) });
+});
+
+// POST /admin/payout-accounts/:userId/decision  { decision, reason }
+router.post('/payout-accounts/:userId/decision', async (req, res) => {
+  const decision = req.body?.decision;
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Invalid decision.' });
+  if (decision === 'reject' && reason.length < 5) return res.status(400).json({ error: 'Give the provider a reason.' });
+  try {
+    const { data: account, error } = await supabaseAdmin.from('payout_accounts')
+      .update({
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        reason: decision === 'reject' ? reason : null,
+        reviewed_at: new Date().toISOString(),
+        reviewed_by: req.user?.id || null,
+      })
+      .eq('user_id', req.params.userId)
+      .select('user_id, proof_document_id').maybeSingle();
+    if (error) throw error;
+    if (!account) return res.status(404).json({ error: 'No payout account.' });
+    if (account.proof_document_id) {
+      await supabaseAdmin.from('provider_documents')
+        .update({ status: decision === 'approve' ? 'approved' : 'rejected', reviewed_at: new Date().toISOString() })
+        .eq('id', account.proof_document_id);
+    }
+    const released = decision === 'approve' ? await releaseHeldPayouts(account.user_id) : 0;
+    await notify(account.user_id,
+      decision === 'approve' ? 'Bank account approved' : 'Bank account not approved',
+      decision === 'approve' ? 'Your payouts will be sent to this account.' : `Please check your bank details: ${reason}`,
+      'payout_account');
+    res.json({ ok: true, released_payouts: released });
+  } catch (error) {
+    console.error('Payout account decision error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Listings to approve (task 9) ─────────────────────────────────────────
+// GET /admin/listings?status=pending|rejected|hidden
+router.get('/listings', async (req, res) => {
+  const filter = ['pending', 'rejected', 'hidden'].includes(req.query.status) ? req.query.status : 'pending';
+  try {
+    let q = supabaseAdmin.from('services')
+      .select('*, profiles:provider_id(full_name, email, profile_picture_url, provider_review_status), service_categories(name)');
+    q = filter === 'pending' ? q.or('status.eq.pending,pending_changes.not.is.null') : q.eq('status', filter);
+    const { data, error } = await q.order('submitted_at', { ascending: true, nullsFirst: false }).limit(200);
+    if (error) throw error;
+    const categoryIds = [...new Set((data || []).flatMap((s) => [s.pending_changes?.category_id].filter(Boolean)))];
+    const { data: cats } = categoryIds.length
+      ? await supabaseAdmin.from('service_categories').select('id, name').in('id', categoryIds)
+      : { data: [] };
+    const catName = new Map((cats || []).map((c) => [c.id, c.name]));
+    const now = new Date();
+    res.json((data || []).map((s) => ({
+      ...s,
+      kind: s.pending_changes ? 'edit' : s.status === 'pending' ? 'new' : s.status,
+      proposed: s.pending_changes
+        ? { ...s.pending_changes, ...(s.pending_changes.category_id && { category_name: catName.get(s.pending_changes.category_id) || null }) }
+        : null,
+      working_days_waiting: s.submitted_at ? workingDaysBetween(s.submitted_at, now) : null,
+    })));
+  } catch (error) {
+    console.error('Admin listings error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/listings/:id/decision  { decision: approve|reject, reason }
+router.post('/listings/:id/decision', async (req, res) => {
+  const decision = req.body?.decision;
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Invalid decision.' });
+  if (decision === 'reject' && reason.length < 5) return res.status(400).json({ error: 'Give the provider a reason.' });
+  try {
+    const { data: s } = await supabaseAdmin.from('services').select('*').eq('id', req.params.id).maybeSingle();
+    if (!s) return res.status(404).json({ error: 'Listing not found.' });
+    if (s.status !== 'pending' && !s.pending_changes) {
+      return res.status(409).json({ error: 'Nothing is waiting for approval on this listing.' });
+    }
+    const update = { review_reason: decision === 'reject' ? reason : null, pending_changes: null };
+    if (decision === 'approve') {
+      Object.assign(update, s.pending_changes || {});
+      if (s.status === 'pending') update.status = 'active';
+      if (s.pending_changes && (s.pending_changes.title !== undefined || s.pending_changes.description !== undefined)) {
+        try {
+          Object.assign(update, await translateFields({
+            title: update.title ?? s.title,
+            description: update.description ?? s.description,
+          }));
+        } catch (e) {
+          console.warn('[autoTranslate] listing approval:', e.message);
+        }
+      }
+    } else if (s.status === 'pending') {
+      update.status = 'rejected';
+    }
+    const { error } = await supabaseAdmin.from('services').update(update).eq('id', s.id);
+    if (error) throw error;
+    const wasEdit = Boolean(s.pending_changes);
+    await notify(s.provider_id,
+      decision === 'approve' ? (wasEdit ? 'Changes approved' : 'Listing approved 🎉') : (wasEdit ? 'Changes not approved' : 'Listing not approved'),
+      decision === 'approve'
+        ? `"${update.title || s.title}" is now live${wasEdit ? ' with your changes' : ''}.`
+        : `"${s.title}": ${reason}${wasEdit ? ' The previous version stays live.' : ''}`,
+      'service_review', s.id);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Listing decision error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Reports and flags (task 9) ───────────────────────────────────────────
+// GET /admin/moderation?status=pending|resolved
+// Reports (with the listing when one was reported) plus providers flagged by
+// rating or report count.
+router.get('/moderation', async (req, res) => {
+  const status = req.query.status === 'resolved' ? 'resolved' : 'pending';
+  try {
+    const settings = await getSettings();
+    const [{ data: reports, error }, { data: allPending }, { data: rated }] = await Promise.all([
+      supabaseAdmin.from('user_reports')
+        .select('*, reporter:reporter_id(full_name, email), reported:reported_user_id(full_name, email, profile_picture_url, provider_suspended_at), service:service_id(id, title, status, image_urls)')
+        .eq('status', status).order('created_at', { ascending: status === 'pending' }).limit(300),
+      supabaseAdmin.from('user_reports').select('reported_user_id').eq('status', 'pending'),
+      supabaseAdmin.from('services').select('provider_id, average_rating, total_reviews').gt('total_reviews', 0),
+    ]);
+    if (error) throw error;
+
+    const reportCount = {};
+    (allPending || []).forEach((r) => { reportCount[r.reported_user_id] = (reportCount[r.reported_user_id] || 0) + 1; });
+    const ratingAgg = {};
+    (rated || []).forEach((s) => {
+      const a = ratingAgg[s.provider_id] || { sum: 0, n: 0 };
+      a.sum += Number(s.average_rating || 0) * Number(s.total_reviews || 0);
+      a.n += Number(s.total_reviews || 0);
+      ratingAgg[s.provider_id] = a;
+    });
+    const flagged = new Map();
+    for (const [id, a] of Object.entries(ratingAgg)) {
+      const avg = a.n ? a.sum / a.n : null;
+      if (avg != null && avg < settings.provider_flag_max_rating) flagged.set(id, { rating: Math.round(avg * 10) / 10, reviews: a.n });
+    }
+    for (const [id, n] of Object.entries(reportCount)) {
+      if (n >= settings.provider_flag_report_count) flagged.set(id, { ...(flagged.get(id) || {}), reports: n });
+    }
+    let flags = [];
+    if (flagged.size) {
+      const { data: profiles } = await supabaseAdmin.from('profiles')
+        .select('id, full_name, email, profile_picture_url, provider_suspended_at, provider_flagged_at')
+        .in('id', [...flagged.keys()]);
+      flags = (profiles || []).map((p) => ({
+        ...p,
+        rating: flagged.get(p.id).rating ?? null,
+        reviews: flagged.get(p.id).reviews ?? ratingAgg[p.id]?.n ?? 0,
+        reports: reportCount[p.id] || 0,
+        low_rating: flagged.get(p.id).rating != null,
+        many_reports: (reportCount[p.id] || 0) >= settings.provider_flag_report_count,
+      }));
+    }
+    res.json({
+      reports: reports || [],
+      flags,
+      thresholds: { rating: settings.provider_flag_max_rating, reports: settings.provider_flag_report_count },
+    });
+  } catch (error) {
+    console.error('Moderation queue error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+const REPORT_OUTCOME = { warn: 'warned', suspend: 'suspended', unsuspend: 'dismissed', remove: 'removed', dismiss: 'dismissed' };
+
+async function setSuspended(userId, suspend) {
+  await supabaseAdmin.from('profiles')
+    .update({ provider_suspended_at: suspend ? new Date().toISOString() : null })
+    .eq('id', userId);
+  if (suspend) {
+    await supabaseAdmin.from('services').update({ status: 'hidden', hidden_reason: 'suspended' })
+      .eq('provider_id', userId).in('status', ['active', 'pending']);
+  } else {
+    await supabaseAdmin.from('services').update({ status: 'active', hidden_reason: null })
+      .eq('provider_id', userId).eq('status', 'hidden').eq('hidden_reason', 'suspended');
+  }
+}
+
+// POST /admin/moderation/action
+// { action: warn|suspend|unsuspend|remove|dismiss, user_id?, report_id?, service_id?, note }
+router.post('/moderation/action', async (req, res) => {
+  const { action, report_id: reportId } = req.body || {};
+  let { user_id: userId, service_id: serviceId } = req.body || {};
+  const note = String(req.body?.note || '').trim().slice(0, 1000);
+  if (!['warn', 'suspend', 'unsuspend', 'remove', 'dismiss'].includes(action)) {
+    return res.status(400).json({ error: 'Invalid action.' });
+  }
+  if (['warn', 'suspend'].includes(action) && note.length < 5) {
+    return res.status(400).json({ error: 'Write the message the provider will see.' });
+  }
+  try {
+    if (reportId) {
+      const { data: report } = await supabaseAdmin.from('user_reports').select('*').eq('id', reportId).maybeSingle();
+      if (!report) return res.status(404).json({ error: 'Report not found.' });
+      userId = userId || report.reported_user_id;
+      serviceId = serviceId || report.service_id;
+    }
+    if (!userId && !serviceId) return res.status(400).json({ error: 'Nothing to act on.' });
+
+    if (action === 'warn') {
+      await notify(userId, 'Warning from LifeKit', note, 'moderation_warning');
+    } else if (action === 'suspend') {
+      await setSuspended(userId, true);
+      await notify(userId, 'Account suspended', note, 'moderation_suspended');
+    } else if (action === 'unsuspend') {
+      await setSuspended(userId, false);
+      await notify(userId, 'Account restored', 'Your provider account is active again.', 'moderation_restored');
+    } else if (action === 'remove') {
+      if (!serviceId) return res.status(400).json({ error: 'This report is not about a listing.' });
+      const { data: s } = await supabaseAdmin.from('services')
+        .update({ status: 'hidden', hidden_reason: 'removed' }).eq('id', serviceId)
+        .select('provider_id, title').maybeSingle();
+      if (s) await notify(s.provider_id, 'Listing removed', `"${s.title}" was removed. ${note}`.trim(), 'moderation_removed', serviceId);
+    }
+
+    if (reportId) {
+      await supabaseAdmin.from('user_reports')
+        .update({ status: 'resolved', action: REPORT_OUTCOME[action], resolved_at: new Date().toISOString() })
+        .eq('id', reportId);
+    }
+    if (userId && ['warn', 'suspend', 'dismiss'].includes(action) && !reportId) {
+      await supabaseAdmin.from('profiles').update({ provider_flagged_at: new Date().toISOString() }).eq('id', userId);
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Moderation action error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Payment alerts (task 10) ─────────────────────────────────────────────
+// Card holds expire after preauth_validity_days; anything still open on
+// preauth_alert_day needs Grace before the money is lost.
+router.get('/payment-alerts', async (req, res) => {
+  try {
+    const { preauth_alert_day: alertDay, preauth_validity_days: validity } = await getSettings();
+    const cutoff = new Date(Date.now() - (alertDay - 1) * 24 * 3600 * 1000).toISOString();
+    const { data, error } = await supabaseAdmin.from('bookings')
+      .select('id, status, created_at, scheduled_time, total_amount, payment_method, services(title), client:profiles!client_id(full_name, email), provider:profiles!provider_id(full_name, email)')
+      .eq('payment_method', 'card')
+      .in('status', [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION, BOOKING_STATUS.DISPUTED])
+      .lte('created_at', cutoff)
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    const now = Date.now();
+    res.json({
+      alert_day: alertDay,
+      validity_days: validity,
+      bookings: (data || []).map((b) => {
+        const day = Math.floor((now - new Date(b.created_at).getTime()) / (24 * 3600 * 1000)) + 1;
+        return { ...b, hold_day: day, days_left: Math.max(0, validity - day + 1) };
+      }),
+    });
+  } catch (error) {
+    console.error('Payment alerts error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Payouts (task 11) ────────────────────────────────────────────────────
+router.get('/payouts', async (req, res) => {
+  try {
+    const { data: batches, error } = await supabaseAdmin.from('payout_batches')
+      .select('*').order('payout_date', { ascending: false }).limit(30);
+    if (error) throw error;
+    const ids = (batches || []).map((b) => b.id);
+    const { data: payouts } = ids.length
+      ? await supabaseAdmin.from('payouts')
+        .select('*, provider:profiles!provider_id(full_name, email)')
+        .in('batch_id', ids).order('amount', { ascending: false })
+      : { data: [] };
+    const { data: held } = await supabaseAdmin.from('payouts')
+      .select('id, amount, hold_reason, created_at, provider:profiles!provider_id(full_name, email)')
+      .eq('status', 'held').order('created_at', { ascending: true });
+    res.json({
+      batches: (batches || []).map((b) => ({
+        ...b,
+        payouts: (payouts || []).filter((p) => p.batch_id === b.id).map((p) => ({ ...p, iban: p.iban ? formatIban(p.iban) : null })),
+      })),
+      held: held || [],
+    });
+  } catch (error) {
+    console.error('Admin payouts error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/payouts/build — run today's calculation now (also runs by cron)
+router.post('/payouts/build', async (req, res) => {
+  try {
+    res.json(await buildDailyPayouts(new Date(), { force: true }));
+  } catch (error) {
+    console.error('Build payouts error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /admin/payouts/:batchId/file — plan B bulk transfer file (CSV)
+router.get('/payouts/:batchId/file', async (req, res) => {
+  try {
+    const { data: batch } = await supabaseAdmin.from('payout_batches').select('*').eq('id', req.params.batchId).maybeSingle();
+    if (!batch) return res.status(404).json({ error: 'Batch not found.' });
+    const { data: payouts } = await supabaseAdmin.from('payouts').select('*')
+      .eq('batch_id', batch.id).eq('status', 'ready').order('amount', { ascending: false });
+    const csv = bulkTransferCsv(payouts || [], () => `LifeKit payout ${batch.payout_date}`);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="lifekit-payouts-${batch.payout_date}.csv"`);
+    res.send(csv);
+  } catch (error) {
+    console.error('Payout file error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/payouts/:batchId/sent — Grace approved the upload in TBC
+router.post('/payouts/:batchId/sent', async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await markBatchSent(req.params.batchId, req.user?.id || null)) });
+  } catch (error) {
+    console.error('Mark payouts sent error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Certificates (task 6) ────────────────────────────────────────────────
+router.get('/certificates', async (req, res) => {
+  try {
+    const settings = await getSettings();
+    const { data, error } = await supabaseAdmin.from('provider_documents')
+      .select('id, user_id, status, issued_on, expires_on, reminder_sent_at, created_at, storage_path, profiles:user_id(full_name, email)')
+      .eq('kind', 'criminal_record').in('status', ['pending', 'approved'])
+      .order('expires_on', { ascending: true });
+    if (error) throw error;
+    const now = new Date();
+    const rows = await Promise.all((data || []).map(async (d) => ({
+      ...d,
+      storage_path: undefined,
+      url: await docUrl(d.storage_path),
+      state: certificateState(d.expires_on, now, settings),
+    })));
+    res.json(rows);
+  } catch (error) {
+    console.error('Admin certificates error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Signed agreements (task 8) ───────────────────────────────────────────
+router.get('/agreements', async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin.from('provider_agreements')
+      .select('id, user_id, version, full_name, id_number, signed_at, profiles:user_id(email)')
+      .order('signed_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    res.json(data || []);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/agreements/:id/pdf', async (req, res) => {
+  const { data } = await supabaseAdmin.from('provider_agreements').select('pdf_path').eq('id', req.params.id).maybeSingle();
+  if (!data?.pdf_path) return res.status(404).json({ error: 'Agreement not found.' });
+  res.json({ url: await docUrl(data.pdf_path) });
+});
+
+// POST /admin/agreements/export — every signed PDF in one ZIP (for Flitt).
+// The ZIP is stored in the private bucket and returned as a signed link, so
+// its size isn't limited by the serverless response cap.
+router.post('/agreements/export', async (req, res) => {
+  try {
+    const JSZip = require('jszip');
+    const { data: rows, error } = await supabaseAdmin.from('provider_agreements')
+      .select('full_name, version, signed_at, pdf_path').not('pdf_path', 'is', null).order('signed_at', { ascending: true });
+    if (error) throw error;
+    if (!rows?.length) return res.status(404).json({ error: 'No signed agreements yet.' });
+    const zip = new JSZip();
+    const used = new Set();
+    for (const r of rows) {
+      const { data: blob, error: dErr } = await supabaseAdmin.storage.from(DOCS_BUCKET).download(r.pdf_path);
+      if (dErr || !blob) continue;
+      let name = `${String(r.full_name).replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '_')}_v${r.version}_${String(r.signed_at).slice(0, 10)}`;
+      while (used.has(name)) name += '_';
+      used.add(name);
+      zip.file(`${name}.pdf`, Buffer.from(await blob.arrayBuffer()));
+    }
+    const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const path = `exports/agreements_${new Date().toISOString().replace(/[:.]/g, '-')}.zip`;
+    const { error: upErr } = await supabaseAdmin.storage.from(DOCS_BUCKET)
+      .upload(path, buffer, { contentType: 'application/zip', upsert: false });
+    if (upErr) throw upErr;
+    res.json({ url: await docUrl(path, 900), count: used.size });
+  } catch (error) {
+    console.error('Agreements export error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 module.exports = router;

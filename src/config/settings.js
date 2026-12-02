@@ -50,6 +50,13 @@ const DEFAULTS = {
 
   provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },
   provider_flag_report_count: { value: 3, type: 'number', min: 1, label: 'Flag provider at report count' },
+
+  customer_checks_required: { value: true, type: 'boolean', label: 'Customers must confirm email, phone and 18+ before booking' },
+  provider_verification_required: { value: true, type: 'boolean', label: 'Providers must be verified and approved before publishing' },
+  listing_approval_required: { value: true, type: 'boolean', label: 'New listings and edits wait for admin approval' },
+  provider_agreement_version: { value: 3, type: 'number', min: 1, max: 1000, label: 'Provider Agreement version (raise to ask for new signatures)' },
+  skilled_category_keywords: { value: 'tutor, electric, wiring, plumb, leak, drain, hair, braid, barber, cornrow, locs, nail, manicure, pedicure, makeup', type: 'string', label: 'Categories needing proof of skills (comma-separated words)' },
+  criminal_record_category_keywords: { value: 'baby, nanny', type: 'string', label: 'Categories needing a criminal record certificate (comma-separated words)' },
 };
 
 /** Values only, from DEFAULTS. */

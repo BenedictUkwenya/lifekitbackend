@@ -67,6 +67,26 @@ async function createSession({ userId, language }) {
   });
 }
 
+/** Send a phone code (task 5). Status: Success | Retry | Blocked. */
+async function sendPhoneCode({ phoneNumber, userId, locale }) {
+  return call('/phone/send/', {
+    method: 'POST',
+    body: {
+      phone_number: phoneNumber,
+      vendor_data: userId,
+      options: { code_size: 6, preferred_channel: 'sms', sms_sender_name: 'LifeKit', ...(locale ? { locale } : {}) },
+    },
+  });
+}
+
+/** Check a phone code. Status: Approved | Declined | Failed | Expired or Not Found. */
+async function checkPhoneCode({ phoneNumber, code }) {
+  return call('/phone/check/', {
+    method: 'POST',
+    body: { phone_number: phoneNumber, code: String(code), disposable_number_action: 'DECLINE' },
+  });
+}
+
 async function getDecision(sessionId) {
   return call(`/session/${encodeURIComponent(sessionId)}/decision/`);
 }
@@ -172,6 +192,8 @@ module.exports = {
   configured,
   createSession,
   getDecision,
+  sendPhoneCode,
+  checkPhoneCode,
   signPayload,
   verifyWebhook,
   summarizeDecision,

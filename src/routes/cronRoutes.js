@@ -18,6 +18,7 @@ const { notifyUser } = require('../services/notificationService');
 const { getSettings } = require('../config/settings');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
+const { buildDailyPayouts, runCertificateChecks } = require('../services/payouts');
 
 function verifyCronSecret(req, res) {
   const secret = process.env.CRON_SECRET;
@@ -349,7 +350,7 @@ router.get('/check-bookings', async (req, res) => {
           // moment cannot complete (and later pay out) the booking twice.
           const { data: completed } = await supabaseAdmin
             .from('bookings')
-            .update({ status: BOOKING_STATUS.COMPLETED })
+            .update({ status: BOOKING_STATUS.COMPLETED, completed_at: new Date().toISOString() })
             .eq('id', booking.id)
             .eq('status', BOOKING_STATUS.AWAITING_CONFIRMATION)
             .select('id')
@@ -393,6 +394,28 @@ router.get('/check-bookings', async (req, res) => {
   } catch (err) {
     console.error('[CRON] check-bookings error:', err);
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Brief task 11: build today's payouts (business days, 10:00 Tbilisi) ──
+router.get('/payouts', async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  try {
+    res.json({ ok: true, ...(await buildDailyPayouts(new Date())) });
+  } catch (error) {
+    console.error('[cron] payouts error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Brief task 6: certificate reminders and auto-hiding ──
+router.get('/certificates', async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  try {
+    res.json({ ok: true, ...(await runCertificateChecks(new Date())) });
+  } catch (error) {
+    console.error('[cron] certificates error:', error.message);
+    res.status(500).json({ error: error.message });
   }
 });
 

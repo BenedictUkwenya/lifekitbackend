@@ -63,11 +63,21 @@ router.get('/my-tickets', authenticateToken, async (req, res) => {
 
 router.post('/report', authenticateToken, async (req, res) => {
   const reporterId = req.user.id;
-  const { reported_user_id, reason, details } = req.body;
+  const { reason, details, service_id } = req.body;
+  let { reported_user_id } = req.body;
 
   try {
-    if (!reported_user_id || !reason) {
-      return res.status(400).json({ error: 'reported_user_id and reason are required' });
+    // A listing report names the service; its provider is the reported user.
+    if (service_id) {
+      const { data: service } = await supabaseAdmin.from('services').select('provider_id').eq('id', service_id).maybeSingle();
+      if (!service) return res.status(404).json({ error: 'Listing not found.' });
+      reported_user_id = service.provider_id;
+    }
+    if (!reported_user_id || !reason || !String(reason).trim()) {
+      return res.status(400).json({ error: 'Choose what is wrong and add a reason.', code: 'reason_required' });
+    }
+    if (reported_user_id === reporterId) {
+      return res.status(400).json({ error: 'You cannot report yourself.' });
     }
 
     const { data, error } = await supabaseAdmin
@@ -75,8 +85,9 @@ router.post('/report', authenticateToken, async (req, res) => {
       .insert({
         reporter_id: reporterId,
         reported_user_id,
-        reason,
-        details: details || null,
+        service_id: service_id || null,
+        reason: String(reason).trim().slice(0, 100),
+        details: details ? String(details).trim().slice(0, 1000) : null,
         status: 'pending'
       })
       .select()

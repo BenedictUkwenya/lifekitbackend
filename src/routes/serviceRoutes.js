@@ -1,9 +1,19 @@
 // src/routes/serviceRoutes.js
+const { getAccountChecks } = require('../services/accountChecks');
+const { getSettings } = require('../config/settings');
 const express = require('express');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateFields } = require('../utils/autoTranslate');
+
+// What a customer sees: changing any of these on a live listing needs approval.
+const LISTING_CONTENT_FIELDS = [
+    'title', 'description', 'price', 'currency', 'image_urls', 'location_text',
+    'latitude', 'longitude', 'category_id', 'service_type', 'pricing_type', 'service_options',
+];
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+    || (a != null && b != null && typeof a !== 'object' && String(a) === String(b));
 
 // ── i18n helpers ─────────────────────────────────────────────────────────────
 
@@ -300,6 +310,26 @@ router.put('/:id', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Service not found or not owned by user.' });
         }
 
+        // Brief task 6: nothing goes live until the provider is verified and approved.
+        if (updateData.status === 'active' && existingService.status !== 'active') {
+            const { provider_verification_required: required } = await getSettings();
+            if (required) {
+                const checks = await getAccountChecks(providerId);
+                if (!checks.provider_ready) {
+                    // Save everything else; the listing waits as a draft/inactive.
+                    delete updateData.status;
+                    if (Object.keys(updateData).length === 0 && !(availability && Array.isArray(availability))) {
+                        return res.status(403).json({
+                            error: 'Finish your provider verification before publishing.',
+                            code: 'provider_not_verified',
+                            missing: checks.missing_provider,
+                        });
+                    }
+                    res.locals.publishBlocked = checks.missing_provider;
+                }
+            }
+        }
+
         const hasServiceFieldUpdates = Object.keys(updateData).length > 0;
         const statusOnlyUpdate = hasServiceFieldUpdates && Object.keys(updateData).every((key) => key === 'status');
         // Filling in a new service for the first time isn't an "edit".
@@ -314,6 +344,38 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
         if (shouldCountEdit) {
             updateData.edit_count = (existingService.edit_count || 0) + 1;
+        }
+
+        // Brief task 9: a new listing, or an edit to a live one, waits for
+        // Grace. Edits to a live listing are parked in pending_changes, so the
+        // old version stays visible until she approves the new one.
+        let pendingReview = false;
+        if (updateData.status === 'active' && existingService.status === 'hidden' && existingService.hidden_reason === 'suspended') {
+            return res.status(403).json({ error: 'Your account is suspended. Contact support.', code: 'provider_suspended' });
+        }
+        const { listing_approval_required: needsApproval } = await getSettings();
+        if (needsApproval) {
+            if (updateData.status === 'active' && existingService.status !== 'active') {
+                updateData.status = 'pending';
+                updateData.submitted_at = new Date().toISOString();
+                updateData.review_reason = null;
+                pendingReview = true;
+            } else if (existingService.status === 'active' && (updateData.status === undefined || updateData.status === 'active')) {
+                const changes = {};
+                for (const key of LISTING_CONTENT_FIELDS) {
+                    if (updateData[key] === undefined) continue;
+                    if (sameValue(updateData[key], existingService[key])) { delete updateData[key]; continue; }
+                    changes[key] = updateData[key];
+                    delete updateData[key];
+                }
+                if (Object.keys(changes).length) {
+                    updateData.pending_changes = { ...(existingService.pending_changes || {}), ...changes };
+                    updateData.submitted_at = new Date().toISOString();
+                    updateData.review_reason = null;
+                    pendingReview = true;
+                }
+                if (updateData.status === 'active') delete updateData.status;
+            }
         }
 
         // Auto-translate title / description if either is being updated
@@ -331,7 +393,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
         }
 
-        const shouldUpdateServiceTable = hasServiceFieldUpdates;
+        const shouldUpdateServiceTable = Object.keys(updateData).length > 0;
         // 2. Update the Service Table
         let data = existingService;
         if (shouldUpdateServiceTable) {
@@ -382,8 +444,14 @@ router.put('/:id', authenticateToken, async (req, res) => {
         }
 
         res.status(200).json({
-            message: 'Service and schedule updated successfully!',
+            message: res.locals.publishBlocked
+                ? 'Saved. It will go live once your provider verification is complete.'
+                : pendingReview
+                    ? 'Saved. Your listing will go live once LifeKit approves it.'
+                    : 'Service and schedule updated successfully!',
+            ...(pendingReview && { pending_review: true }),
             service: localiseService(data, lang),
+            ...(res.locals.publishBlocked && { publish_blocked: true, code: 'provider_not_verified', missing: res.locals.publishBlocked }),
         });
 
     } catch (error) {

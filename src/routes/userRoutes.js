@@ -488,7 +488,7 @@ router.get('/counts', authenticateToken, async (req, res) => {
             // arriving together can't both release (and double-pay) it.
             const { data: released } = await supabaseAdmin
               .from('bookings')
-              .update({ status: BOOKING_STATUS.COMPLETED, updated_at: new Date().toISOString() })
+              .update({ status: BOOKING_STATUS.COMPLETED, completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
               .eq('id', booking.id)
               .eq('status', BOOKING_STATUS.AWAITING_CONFIRMATION)
               .select('id')

@@ -22,7 +22,9 @@
     "express-rate-limit": "^7.4.1",
     "firebase-admin": "^12.7.0",
     "helmet": "^7.1.0",
+    "jszip": "^3.10.2",
     "multer": "^2.0.2",
+    "pdfkit": "^0.21.0",
     "resend": "^6.17.1",
     "sharp": "^0.34.4",
     "stripe": "^20.0.0"

@@ -24,6 +24,8 @@ const upgradeRoutes = require('./src/routes/upgradeRoutes');
 const reviewRoutes = require('./src/routes/reviewRoutes');
 const aiRoutes = require('./src/routes/aiRoutes');
 const kycRoutes = require('./src/routes/kycRoutes');
+const accountRoutes = require('./src/routes/accountRoutes');
+const providerComplianceRoutes = require('./src/routes/providerComplianceRoutes');
 const swapRoutes = require('./src/routes/swapRoutes');
 const cronRoutes = require('./src/routes/cronRoutes');
 const pushRoutes = require('./src/routes/pushRoutes');
@@ -82,6 +84,8 @@ app.use('/home', homeRoutes);
 app.use('/places', placeRoutes); 
 app.use('/bookings', bookingRoutes);
 app.use('/kyc', kycRoutes);
+app.use('/account', accountRoutes);
+app.use('/provider', providerComplianceRoutes); // documents, agreement, payout account, statement
 app.use('/storage', storageRoutes);
 app.use('/wallet', walletRoutes);
 app.use('/admin', adminRoutes); // <--- Ensure Admin routes are registered
