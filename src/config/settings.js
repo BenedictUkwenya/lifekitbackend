@@ -1,0 +1,205 @@
+// src/config/settings.js
+//
+// One place for every number the business decides. Values live in
+// public.platform_settings (see migrations/20261202_platform_settings.sql) so
+// Grace can change them from the admin dashboard without a release.
+//
+// The DEFAULTS below are both the fallback before the migration has run and the
+// safety net if the table is unreachable: a settings outage must never stop
+// bookings being priced. Reads are cached briefly because several hot paths ask
+// for the same values on every request.
+const { supabaseAdmin } = require('./supabase');
+
+const CACHE_TTL_MS = 60 * 1000;
+const TABLE = 'platform_settings';
+
+/**
+ * Every known setting, with the type it must hold and its bounds where a range
+ * is meaningful. Changing a value is an admin action; adding a key is a code
+ * change, so that a typo in the dashboard can never invent a setting.
+ */
+const DEFAULTS = {
+  currency: { value: 'GEL', type: 'string', label: 'Currency' },
+
+  service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
+  booking_horizon_days: { value: 25, type: 'number', min: 1, max: 365, label: 'Booking horizon (days)' },
+  free_cancellation_hours: { value: 24, type: 'number', min: 0, max: 720, label: 'Free cancellation (hours)' },
+  auto_complete_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Auto-complete (hours)' },
+  confirmation_reminder_hours: { value: 24, type: 'number', min: 1, max: 168, label: 'Confirmation reminder (hours after service)' },
+  dispute_window_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Dispute window (hours)' },
+  dispute_decision_working_days: { value: 5, type: 'number', min: 1, max: 90, label: 'Dispute decision target (working days)' },
+  payout_delay_business_days: { value: 1, type: 'number', min: 0, max: 30, label: 'Payout delay (business days)' },
+  preauth_validity_days: { value: 30, type: 'number', min: 1, max: 30, label: 'Pre-authorisation validity (days)' },
+  preauth_alert_day: { value: 27, type: 'number', min: 1, max: 30, label: 'Unresolved booking alert (day)' },
+  provider_commission_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission (%)' },
+
+  certificate_max_age_months: { value: 3, type: 'number', min: 1, max: 60, label: 'Criminal record certificate max age (months)' },
+  certificate_renewal_months: { value: 12, type: 'number', min: 1, max: 120, label: 'Criminal record certificate renewal (months)' },
+  certificate_reminder_days: { value: 30, type: 'number', min: 1, max: 180, label: 'Certificate reminder (days before)' },
+  minimum_age: { value: 18, type: 'number', min: 13, max: 100, label: 'Minimum age' },
+
+  flitt_max_single_payment_gel: { value: 1500, type: 'number', min: 0, label: 'Flitt: max single payment (GEL)' },
+  flitt_daily_total_gel: { value: 20000, type: 'number', min: 0, label: 'Flitt: daily total, all customers (GEL)' },
+  flitt_card_daily_count: { value: 5, type: 'number', min: 0, label: 'Flitt: payments per card per day' },
+  flitt_card_daily_total_gel: { value: 1500, type: 'number', min: 0, label: 'Flitt: per-card daily total (GEL)' },
+  flitt_card_monthly_count: { value: 20, type: 'number', min: 0, label: 'Flitt: payments per card per month' },
+  flitt_card_monthly_total_gel: { value: 3000, type: 'number', min: 0, label: 'Flitt: per-card monthly total (GEL)' },
+  flitt_international_monthly_total_gel: { value: 10000, type: 'number', min: 0, label: 'Flitt: international cards monthly total (GEL)' },
+  flitt_fee_domestic_percent: { value: 2, type: 'number', min: 0, max: 100, label: 'Flitt fee, Georgian cards (%)' },
+  flitt_fee_foreign_percent: { value: 2.5, type: 'number', min: 0, max: 100, label: 'Flitt fee, foreign cards (%)' },
+
+  provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },
+  provider_flag_report_count: { value: 3, type: 'number', min: 1, label: 'Flag provider at report count' },
+};
+
+/** Values only, from DEFAULTS. */
+function defaultValues() {
+  return Object.fromEntries(Object.entries(DEFAULTS).map(([key, def]) => [key, def.value]));
+}
+
+/**
+ * Validate and convert one stored value. Throws with a readable message so the
+ * admin UI can show it; callers that read from the database catch and keep the
+ * default instead.
+ */
+function coerceValue(key, raw) {
+  const def = DEFAULTS[key];
+  if (!def) throw new Error(`Unknown setting: ${key}`);
+  if (raw === null || raw === undefined) throw new Error(`${key} needs a value.`);
+
+  if (def.type === 'number') {
+    const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+    if (!Number.isFinite(n)) throw new Error(`${key} must be a number.`);
+    if (def.min !== undefined && n < def.min) throw new Error(`${key} cannot be below ${def.min}.`);
+    if (def.max !== undefined && n > def.max) throw new Error(`${key} cannot be above ${def.max}.`);
+    return n;
+  }
+  if (def.type === 'boolean') {
+    if (typeof raw === 'boolean') return raw;
+    if (raw === 'true' || raw === 'false') return raw === 'true';
+    throw new Error(`${key} must be true or false.`);
+  }
+  if (def.type === 'string') {
+    const s = String(raw).trim();
+    if (!s) throw new Error(`${key} cannot be empty.`);
+    return s;
+  }
+  return raw;
+}
+
+// ── Cache ───────────────────────────────────────────────────────────────────
+let cache = null; // { values, at }
+
+function invalidateSettingsCache() {
+  cache = null;
+}
+
+/**
+ * All settings, defaults overlaid with whatever the database holds. Never
+ * throws: on any error it logs once and returns the defaults, so pricing and
+ * booking rules keep working while the database or migration is unavailable.
+ */
+async function getSettings({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cache && now - cache.at < CACHE_TTL_MS) return cache.values;
+
+  const values = defaultValues();
+  try {
+    const { data, error } = await supabaseAdmin.from(TABLE).select('key, value');
+    if (error) throw error;
+    for (const row of data || []) {
+      // Ignore keys this build does not know about, so a stale row can never
+      // leak into a response or override behaviour.
+      if (!Object.prototype.hasOwnProperty.call(DEFAULTS, row.key)) continue;
+      try {
+        values[row.key] = coerceValue(row.key, row.value);
+      } catch (e) {
+        console.warn(`Settings: ignoring ${row.key} — ${e.message}`);
+      }
+    }
+  } catch (e) {
+    console.warn('Settings: using code defaults —', e.message);
+  }
+
+  cache = { values, at: now };
+  return values;
+}
+
+/** A single setting. */
+async function getSetting(key) {
+  const values = await getSettings();
+  return values[key];
+}
+
+/**
+ * Every setting with its metadata, for the admin screen. Shows the effective
+ * value (database or default) plus whether the database has overridden it.
+ */
+async function getSettingsDetailed() {
+  const effective = await getSettings();
+  const rows = new Map();
+  try {
+    const { data, error } = await supabaseAdmin
+      .from(TABLE).select('key, updated_at, updated_by');
+    if (error) throw error;
+    for (const row of data || []) rows.set(row.key, row);
+  } catch (e) {
+    console.warn('Settings: could not load admin details —', e.message);
+  }
+
+  return Object.entries(DEFAULTS).map(([key, def]) => {
+    const row = rows.get(key);
+    return {
+      key,
+      value: effective[key],
+      default: def.value,
+      type: def.type,
+      label: row?.label || def.label,
+      min: def.min ?? null,
+      max: def.max ?? null,
+      overridden: !!row,
+      updated_at: row?.updated_at || null,
+      updated_by: row?.updated_by || null,
+    };
+  });
+}
+
+/**
+ * Change one setting. Throws on an unknown key or an invalid value; the caller
+ * turns that into a 400.
+ */
+async function setSetting(key, raw, userId = null) {
+  const def = DEFAULTS[key];
+  if (!def) throw new Error(`Unknown setting: ${key}`);
+  const value = coerceValue(key, raw);
+
+  const { error } = await supabaseAdmin.from(TABLE).upsert(
+    {
+      key,
+      value,
+      value_type: def.type,
+      label: def.label,
+      updated_at: new Date().toISOString(),
+      updated_by: userId,
+    },
+    { onConflict: 'key' },
+  );
+  if (error) throw error;
+
+  // The next read must see the new value, not the cached one.
+  invalidateSettingsCache();
+  return value;
+}
+
+module.exports = {
+  DEFAULTS,
+  TABLE,
+  CACHE_TTL_MS,
+  defaultValues,
+  coerceValue,
+  getSettings,
+  getSetting,
+  getSettingsDetailed,
+  setSetting,
+  invalidateSettingsCache,
+};

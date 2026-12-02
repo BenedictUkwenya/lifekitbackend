@@ -6,10 +6,39 @@ const chatRoutes = require('./chatRoutes');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser, notifyUsers } = require('../services/notificationService');
 const { IN_APP_PAYMENTS, heldInApp } = require('../config/payments');
+const { getSettings } = require('../config/settings');
+const { priceBooking, chargedAmount } = require('../services/pricing');
+const {
+  BOOKING_STATUS,
+  normalizeBookingStatus,
+} = require('../config/bookingStatus');
+const {
+  PAYMENT_ACTION,
+  DISPUTE_REASONS,
+  RuleError,
+  cancellationOutcome,
+  disputeWindow,
+} = require('../services/bookingRules');
+const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
+
+/** Dispute photos must be ones this user uploaded through /storage/upload/disputes. */
+function cleanDisputePhotos(photos, userId) {
+  if (!Array.isArray(photos)) return [];
+  return photos
+    .filter((u) => typeof u === 'string' && u.includes(`/disputes/${userId}/`))
+    .slice(0, 6);
+}
+
+/** Turn rule/payment errors into the API's error shape. */
+function sendRuleError(res, err) {
+  if (err instanceof RuleError) return res.status(err.status).json({ error: err.message, code: err.code });
+  if (err instanceof PaymentNotAvailableError) return res.status(503).json({ error: err.message, code: err.code });
+  return null;
+}
 
 const isBookingOverdue = (booking, now = new Date()) => {
-  const normalizedStatus = String(booking?.status || '').toLowerCase();
-  if (normalizedStatus !== 'confirmed' || !booking?.scheduled_time) return false;
+  const normalizedStatus = normalizeBookingStatus(booking?.status);
+  if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
 
   const scheduledAt = new Date(booking.scheduled_time);
   if (Number.isNaN(scheduledAt.getTime())) return false;
@@ -22,6 +51,28 @@ const appendVirtualOverdueStatus = (bookings = [], now = new Date()) =>
     ...booking,
     is_overdue: isBookingOverdue(booking, now)
   }));
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The last moment a booking may be placed for: the end of the calendar day
+ * `horizonDays` ahead (UTC, like every other timestamp we store). Comparing
+ * whole days keeps this rule and the app's date picker in agreement whatever
+ * time of day the client checks out.
+ */
+function bookingHorizonEnd(now, horizonDays) {
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return new Date(midnight + horizonDays * DAY_MS + DAY_MS - 1);
+}
+
+/** True when `scheduledTime` is in the future and inside the booking horizon. */
+function isWithinBookingHorizon(scheduledTime, now, horizonDays) {
+  const when = new Date(scheduledTime);
+  if (Number.isNaN(when.getTime())) return false;
+  // Five minutes of slack so a slow checkout doesn't reject "now".
+  if (when.getTime() < now.getTime() - 5 * 60 * 1000) return false;
+  return when.getTime() <= bookingHorizonEnd(now, horizonDays).getTime();
+}
 
 const sendOverdueNudgesIfNeeded = async (bookings = []) => {
   const overdueBookings = bookings.filter((booking) => booking.is_overdue);
@@ -140,6 +191,7 @@ router.post('/', authenticateToken, async (req, res) => {
 
   let walletId = null;
   let deducted = false;
+  let chargeAmount = 0; // what the wallet is debited, so the rollback is exact
 
   try {
     const { data: service, error: serviceError } = await supabaseAdmin 
@@ -162,9 +214,24 @@ router.post('/', authenticateToken, async (req, res) => {
     const price = Math.round(claimed * 100) / 100;
     total_price = price;
 
+    // Booking rules come from settings so Grace can change them without a
+    // release; the app's calendar uses the same horizon from GET /settings.
+    const { booking_horizon_days } = await getSettings();
+    if (!isWithinBookingHorizon(scheduled_time, new Date(), booking_horizon_days)) {
+      return res.status(400).json({
+        error: `Bookings can be made up to ${booking_horizon_days} days ahead. Please choose an earlier date.`,
+        code: 'outside_booking_horizon',
+      });
+    }
+
+    // The customer pays the service price plus the platform fee. Both are
+    // computed here from settings; the client's arithmetic is only a preview.
+    const quote = await priceBooking(price);
+    chargeAmount = quote.total_amount;
+
     // Clients pay providers directly unless in-app payments are switched on
     // (see config/payments.js). Free bookings (swaps) never touch a wallet.
-    const payInApp = IN_APP_PAYMENTS && price > 0;
+    const payInApp = IN_APP_PAYMENTS && quote.total_amount > 0;
 
     if (payInApp) {
     const { data: clientWallet, error: walletFetchError } = await supabaseAdmin
@@ -173,12 +240,12 @@ router.post('/', authenticateToken, async (req, res) => {
       .eq('user_id', clientId)
       .single();
 
-    if (walletFetchError || !clientWallet || parseFloat(clientWallet.balance) < price) {
+    if (walletFetchError || !clientWallet || parseFloat(clientWallet.balance) < chargeAmount) {
       return res.status(402).json({ error: 'Insufficient wallet balance.' });
     }
 
     walletId = clientWallet.id;
-    const newBalance = Math.round((parseFloat(clientWallet.balance) - price) * 100) / 100;
+    const newBalance = Math.round((parseFloat(clientWallet.balance) - chargeAmount) * 100) / 100;
 
     // Only applies if the balance is unchanged since we read it, so two
     // bookings placed at once can't overdraw the wallet.
@@ -199,7 +266,7 @@ router.post('/', authenticateToken, async (req, res) => {
     await supabaseAdmin.from('transactions').insert({
       wallet_id: walletId,
       type: 'hold',
-      amount: total_price,
+      amount: chargeAmount,
       status: 'success',
       description: `Funds held for booking service: ${service.title}`
     });
@@ -214,9 +281,13 @@ router.post('/', authenticateToken, async (req, res) => {
         scheduled_time,
         location_details,
         total_price,
+        service_price: quote.service_price,
+        service_fee: quote.service_fee,
+        total_amount: quote.total_amount,
+        currency: quote.currency,
         service_type,
         comments,
-        status: 'pending',
+        status: BOOKING_STATUS.REQUESTED,
         client_confirmed: false,
         provider_confirmed: false,
         payment_method: payInApp ? 'wallet' : 'direct',
@@ -257,11 +328,11 @@ router.post('/', authenticateToken, async (req, res) => {
     if (deducted && walletId) {
       try {
         const { data: w } = await supabaseAdmin.from('wallets').select('balance').eq('id', walletId).single();
-        await supabaseAdmin.from('wallets').update({ balance: parseFloat(w.balance) + parseFloat(total_price) }).eq('id', walletId);
+        await supabaseAdmin.from('wallets').update({ balance: parseFloat(w.balance) + chargeAmount }).eq('id', walletId);
         await supabaseAdmin.from('transactions').insert({
           wallet_id: walletId,
           type: 'refund',
-          amount: total_price,
+          amount: chargeAmount,
           status: 'success',
           description: 'Automatic rollback refund'
         });
@@ -274,83 +345,77 @@ router.post('/', authenticateToken, async (req, res) => {
 });
 
 /**
- * 1.5 POST /bookings/:id/dispute - Open a dispute
+ * 1.5 POST /bookings/:id/dispute - customer reports a problem (brief task 4)
+ * Body: { reason_code, description, photos[] }. Older app builds send only
+ * { reason } as free text; that is stored as reason_code 'other'.
+ * Open from the booking time until dispute_window_hours after it. The money
+ * stays held (status 'disputed') until an admin decides.
  */
 router.post('/:id/dispute', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { reason } = req.body;
   const userId = req.user.id;
+  const legacyReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+  const reasonCode = DISPUTE_REASONS.includes(req.body.reason_code) ? req.body.reason_code : (legacyReason ? 'other' : null);
+  const description = String(req.body.description ?? legacyReason).trim().slice(0, 2000);
 
-  if (!reason) {
-    return res.status(400).json({ error: 'Reason is required.' });
+  if (!reasonCode) {
+    return res.status(400).json({ error: 'Choose what went wrong.', code: 'reason_required' });
+  }
+  if (description.length < 10) {
+    return res.status(400).json({ error: 'Please describe the problem in a few words (at least 10 characters).', code: 'description_too_short' });
   }
 
   try {
-    const { data: booking, error: bookingError } = await supabaseAdmin
+    const { data: booking } = await supabaseAdmin
+      .from('bookings').select('*').eq('id', id).maybeSingle();
+    if (!booking) return res.status(404).json({ error: 'Booking not found.' });
+    if (booking.provider_id === userId) {
+      return res.status(403).json({ error: 'Only the customer can report a problem. You can reply to their report.', code: 'client_only' });
+    }
+    if (booking.client_id !== userId) return res.status(404).json({ error: 'Booking not found.' });
+
+    const settings = await getSettings();
+    const window = disputeWindow(booking, new Date(), settings);
+    if (!window.open) {
+      const msg = {
+        too_early: 'You can report a problem once the booking time has started.',
+        window_closed: `Problems can be reported up to ${settings.dispute_window_hours} hours after the booking time.`,
+      }[window.reason] || `This booking is ${normalizeBookingStatus(booking.status)} and can't be disputed.`;
+      return res.status(409).json({ error: msg, code: `dispute_${window.reason}` });
+    }
+
+    // Claim the booking so the cron can't auto-complete it underneath us.
+    const { data: claimed } = await supabaseAdmin
       .from('bookings')
-      .select('*')
+      .update({ status: BOOKING_STATUS.DISPUTED, updated_at: new Date().toISOString() })
       .eq('id', id)
-      .single();
+      .in('status', [booking.status])
+      .select('id').maybeSingle();
+    if (!claimed) return res.status(409).json({ error: 'This booking was just updated. Please refresh.' });
 
-    if (bookingError || !booking) {
-      return res.status(404).json({ error: 'Booking not found.' });
-    }
-
-    if (booking.client_id !== userId && booking.provider_id !== userId) {
-      return res.status(403).json({ error: 'Unauthorized action.' });
-    }
-
-    const { data: existingDisputes } = await supabaseAdmin
+    const base = { booking_id: id, initiator_id: userId, reason: description, status: 'open' };
+    let { data: dispute, error: disputeError } = await supabaseAdmin
       .from('disputes')
-      .select('id')
-      .eq('booking_id', id)
-      .eq('status', 'open')
-      .limit(1);
-
-    if (existingDisputes && existingDisputes.length > 0) {
-      return res.status(400).json({ error: 'An open dispute already exists.' });
-    }
-
-    const { error: updateError } = await supabaseAdmin
-      .from('bookings')
-      .update({ status: 'disputed' })
-      .eq('id', id);
-
-    if (updateError) {
-      return res.status(500).json({ error: 'Failed to update booking status.' });
-    }
-
-    await chatRoutes.insertSystemStatusMessage(id, 'disputed');
-
-    const { data: dispute, error: disputeError } = await supabaseAdmin
-      .from('disputes')
-      .insert({
-        booking_id: id,
-        initiator_id: userId,
-        reason,
-        status: 'open'
-      })
-      .select()
-      .single();
-
+      .insert({ ...base, reason_code: reasonCode, description, photos: cleanDisputePhotos(req.body.photos, userId) })
+      .select().single();
     if (disputeError) {
+      // Schema before 20261205: keep the dispute, lose only the new fields.
+      ({ data: dispute, error: disputeError } = await supabaseAdmin.from('disputes').insert(base).select().single());
+    }
+    if (disputeError) {
+      await supabaseAdmin.from('bookings').update({ status: booking.status }).eq('id', id);
       return res.status(500).json({ error: 'Failed to create dispute.' });
     }
 
-    const otherUserId =
-      booking.client_id === userId ? booking.provider_id : booking.client_id;
+    await chatRoutes.insertSystemStatusMessage(id, BOOKING_STATUS.DISPUTED);
 
-    const { data: otherProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('language')
-      .eq('id', otherUserId)
-      .maybeSingle();
-    const otherLang = getUserLang(otherProfile);
-
+    const { data: providerProfile } = await supabaseAdmin
+      .from('profiles').select('language').eq('id', booking.provider_id).maybeSingle();
+    const lang = getUserLang(providerProfile);
     await notifyUser({
-      userId: otherUserId,
-      title: t('notifications.bookingDispute.title', otherLang),
-      message: t('notifications.bookingDispute.message', otherLang),
+      userId: booking.provider_id,
+      title: t('notifications.bookingDispute.title', lang),
+      message: t('notifications.bookingDispute.message', lang),
       type: 'booking_dispute',
       referenceId: id,
     });
@@ -363,15 +428,89 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
 });
 
 /**
+ * 1.6 GET /bookings/:id/dispute - the latest dispute, for either party.
+ */
+router.get('/:id/dispute', authenticateToken, async (req, res) => {
+  const { id } = req.params;
+  const userId = req.user.id;
+  try {
+    const { data: booking } = await supabaseAdmin
+      .from('bookings').select('id, client_id, provider_id, status, scheduled_time').eq('id', id).maybeSingle();
+    if (!booking || (booking.client_id !== userId && booking.provider_id !== userId)) {
+      return res.status(404).json({ error: 'Booking not found.' });
+    }
+    const { data: dispute } = await supabaseAdmin
+      .from('disputes').select('*').eq('booking_id', id)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle();
+    const settings = await getSettings();
+    const window = disputeWindow(booking, new Date(), settings);
+    res.json({
+      dispute: dispute || null,
+      can_open: booking.client_id === userId && window.open,
+      window_closes_at: window.closesAt,
+      can_respond: booking.provider_id === userId && dispute?.status === 'open' && !dispute?.provider_response,
+    });
+  } catch (error) {
+    console.error('Get dispute error:', error.message);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+/**
+ * 1.7 POST /bookings/:id/dispute/response - the provider's side.
+ * Body: { response, photos[] }. One reply while the dispute is open.
+ */
+router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
+  const { id } = req.params;
+  const userId = req.user.id;
+  const response = String(req.body.response ?? '').trim().slice(0, 2000);
+  if (response.length < 10) {
+    return res.status(400).json({ error: 'Please explain your side in a few words (at least 10 characters).', code: 'response_too_short' });
+  }
+  try {
+    const { data: booking } = await supabaseAdmin
+      .from('bookings').select('id, client_id, provider_id').eq('id', id).maybeSingle();
+    if (!booking || booking.provider_id !== userId) return res.status(404).json({ error: 'Booking not found.' });
+
+    const { data: updated, error } = await supabaseAdmin
+      .from('disputes')
+      .update({
+        provider_response: response,
+        provider_photos: cleanDisputePhotos(req.body.photos, userId),
+        provider_responded_at: new Date().toISOString(),
+      })
+      .eq('booking_id', id)
+      .eq('status', 'open')
+      .is('provider_response', null)
+      .select().maybeSingle();
+    if (error) return res.status(500).json({ error: 'Could not save your reply.' });
+    if (!updated) return res.status(409).json({ error: 'There is no open dispute waiting for your reply.', code: 'no_open_dispute' });
+
+    await notifyUser({
+      userId: booking.client_id,
+      title: 'The provider replied',
+      message: 'The provider added their side to your report. Our team will decide soon.',
+      type: 'booking_dispute',
+      referenceId: id,
+    });
+    res.json({ message: 'Reply saved.', dispute: updated });
+  } catch (error) {
+    console.error('Dispute response error:', error.message);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+/**
  * 2. PUT /bookings/:id/status - Provider Accepts or Rejects
  * Logic: If Cancelled/Rejected -> REFUND THE CLIENT
  */
 router.put('/:id/status', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { status } = req.body;
   const providerId = req.user.id;
+  // Older app builds send 'confirmed'; the canonical name is stored either way.
+  const status = normalizeBookingStatus(req.body.status);
 
-  if (!['confirmed', 'cancelled'].includes(status)) {
+  if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.CANCELLED].includes(status)) {
     return res.status(400).json({ error: 'Invalid status.' });
   }
 
@@ -388,9 +527,18 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
     // A provider accepts or declines a new request, or cancels one they
     // accepted. Anything else (completed, cancelled, disputed) is final —
     // otherwise a cancel would refund the client a second time.
-    const allowedFrom = status === 'confirmed' ? ['pending'] : ['pending', 'confirmed'];
+    const allowedFrom = status === BOOKING_STATUS.BOOKED
+      ? [BOOKING_STATUS.REQUESTED]
+      : [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED];
     if (!allowedFrom.includes(booking.status)) {
       return res.status(409).json({ error: `This booking is already ${booking.status}.` });
+    }
+    if (status === BOOKING_STATUS.CANCELLED && booking.status === BOOKING_STATUS.BOOKED &&
+        new Date(booking.scheduled_time) <= new Date()) {
+      return res.status(409).json({
+        error: 'The booking time has passed. If something went wrong, the customer can report a problem.',
+        code: 'service_time_passed',
+      });
     }
 
     // Conditional on the status so two taps at once can't both go through.
@@ -416,22 +564,12 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
       .maybeSingle();
     const clientLang = getUserLang(clientProfile);
 
-    if (status === 'cancelled') {
-        // Only money held in the app goes back; direct bookings had nothing taken.
-        const refunded = heldInApp(booking);
-        if (refunded) {
-        const { data: clientWallet } = await supabaseAdmin.from('wallets').select('*').eq('user_id', booking.client_id).single();
-        const refundBalance = parseFloat(clientWallet.balance) + parseFloat(booking.total_price);
-        await supabaseAdmin.from('wallets').update({ balance: refundBalance }).eq('id', clientWallet.id);
-
-        await supabaseAdmin.from('transactions').insert({
-            wallet_id: clientWallet.id,
-            type: 'refund',
-            amount: booking.total_price,
-            status: 'success',
-            description: `Refund for Booking #${booking.id}`
-        });
-        }
+    if (status === BOOKING_STATUS.CANCELLED) {
+        // Provider cancels or declines: full release, service fee included.
+        await supabaseAdmin.from('bookings')
+          .update({ cancelled_at: new Date().toISOString(), cancelled_by: 'provider' }).eq('id', id);
+        const money = await settle(booking, PAYMENT_ACTION.RELEASE, { note: `Refund for Booking #${booking.id}` });
+        const refunded = money.moved;
 
         await notifyUser({
             userId: booking.client_id,
@@ -486,13 +624,13 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
     if (!booking || booking.client_id !== clientId) {
       return res.status(404).json({ error: 'Booking not found.' });
     }
-    if (booking.status !== 'pending') {
+    if (normalizeBookingStatus(booking.status) !== BOOKING_STATUS.REQUESTED) {
       return res.status(409).json({ error: 'The provider has already responded, so this booking can no longer be edited. Message them instead.' });
     }
 
     const { data: updated } = await supabaseAdmin
       .from('bookings').update({ ...update, updated_at: new Date().toISOString() })
-      .eq('id', id).eq('status', 'pending')
+      .eq('id', id).eq('status', BOOKING_STATUS.REQUESTED)
       .select().maybeSingle();
     if (!updated) return res.status(409).json({ error: 'This booking was just updated. Please refresh.' });
 
@@ -512,8 +650,47 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
 });
 
 /**
- * 2c. PUT /bookings/:id/cancel - client cancels before the provider answers
- * Refunds the held amount to the client's wallet (in-app paid bookings only).
+ * 2c. GET /bookings/:id/cancellation - what cancelling now would mean, so the
+ * app can say it honestly before the customer taps (brief task 4).
+ */
+router.get('/:id/cancellation', authenticateToken, async (req, res) => {
+  const { id } = req.params;
+  const userId = req.user.id;
+  try {
+    const { data: booking } = await supabaseAdmin
+      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, payment_method')
+      .eq('id', id).maybeSingle();
+    if (!booking || (booking.client_id !== userId && booking.provider_id !== userId)) {
+      return res.status(404).json({ error: 'Booking not found.' });
+    }
+    const actor = booking.client_id === userId ? 'client' : 'provider';
+    const settings = await getSettings();
+    try {
+      const o = cancellationOutcome(booking, actor, new Date(), settings);
+      res.json({
+        allowed: true,
+        status: o.status,
+        late: o.late,
+        charged_amount: o.action === PAYMENT_ACTION.CAPTURE ? chargedAmount(booking) : 0,
+        free_cancellation_hours: settings.free_cancellation_hours,
+        hours_before: Number.isFinite(o.hoursBefore) ? Math.round(o.hoursBefore * 10) / 10 : null,
+      });
+    } catch (err) {
+      if (!(err instanceof RuleError)) throw err;
+      res.json({ allowed: false, reason: err.message, code: err.code });
+    }
+  } catch (error) {
+    console.error('Cancellation preview error:', error.message);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+/**
+ * 2d. PUT /bookings/:id/cancel - the customer cancels (brief task 4).
+ *   >= free_cancellation_hours before: 'cancelled', hold released.
+ *   later than that: 'late_cancelled', full amount captured, provider paid.
+ * Body may carry { accept_late: true }; a late cancellation without it is
+ * refused with code 'late_cancellation' so the app can ask first.
  */
 router.put('/:id/cancel', authenticateToken, async (req, res) => {
   const { id } = req.params;
@@ -521,48 +698,65 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
 
   try {
     const { data: booking } = await supabaseAdmin
-      .from('bookings').select('id, client_id, provider_id, status, total_price, payment_method, services(title)')
+      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, service_fee, payment_method, services(title)')
       .eq('id', id).maybeSingle();
     if (!booking || booking.client_id !== clientId) {
       return res.status(404).json({ error: 'Booking not found.' });
     }
-    if (booking.status !== 'pending') {
-      return res.status(409).json({ error: 'The provider has already responded. Message them or open a dispute to cancel.' });
+
+    const settings = await getSettings();
+    let outcome;
+    try {
+      outcome = cancellationOutcome(booking, 'client', new Date(), settings);
+    } catch (err) {
+      if (sendRuleError(res, err)) return;
+      throw err;
     }
-
-    // Claim the booking first so a refund can only happen once.
-    const { data: cancelled } = await supabaseAdmin
-      .from('bookings').update({ status: 'cancelled', updated_at: new Date().toISOString() })
-      .eq('id', id).eq('status', 'pending')
-      .select('id').maybeSingle();
-    if (!cancelled) return res.status(409).json({ error: 'This booking was just updated. Please refresh.' });
-
-    const amount = heldInApp(booking) ? parseFloat(booking.total_price) || 0 : 0;
-    if (amount > 0) {
-      const { data: wallet } = await supabaseAdmin
-        .from('wallets').select('id, balance').eq('user_id', clientId).single();
-      await supabaseAdmin
-        .from('wallets').update({ balance: Math.round((parseFloat(wallet.balance) + amount) * 100) / 100 })
-        .eq('id', wallet.id);
-      await supabaseAdmin.from('transactions').insert({
-        wallet_id: wallet.id,
-        type: 'refund',
-        amount,
-        status: 'success',
-        description: `Refund: you cancelled Booking #${id}`,
+    if (outcome.late && req.body?.accept_late !== true) {
+      return res.status(409).json({
+        error: `This booking starts in less than ${settings.free_cancellation_hours} hours, so cancelling now means paying in full.`,
+        code: 'late_cancellation',
+        charged_amount: chargedAmount(booking),
       });
     }
 
-    await chatRoutes.insertSystemStatusMessage(id, 'cancelled');
+    // Claim the booking first so money can only move once.
+    const now = new Date().toISOString();
+    const { data: cancelled } = await supabaseAdmin
+      .from('bookings').update({ status: outcome.status, updated_at: now })
+      .eq('id', id).eq('status', booking.status)
+      .select('id').maybeSingle();
+    if (!cancelled) return res.status(409).json({ error: 'This booking was just updated. Please refresh.' });
+    // Optional columns (20261205); ignore if not migrated yet.
+    await supabaseAdmin.from('bookings').update({ cancelled_at: now, cancelled_by: 'client' }).eq('id', id);
+
+    let money;
+    try {
+      money = await settle(booking, outcome.action, { note: `Refund: you cancelled Booking #${id}` });
+    } catch (err) {
+      // Put the booking back: nothing was released or captured.
+      await supabaseAdmin.from('bookings').update({ status: booking.status }).eq('id', id);
+      if (sendRuleError(res, err)) return;
+      throw err;
+    }
+
+    await chatRoutes.insertSystemStatusMessage(id, outcome.status);
     await notifyUser({
       userId: booking.provider_id,
       title: 'Booking cancelled',
-      message: `The client cancelled their request for "${booking.services?.title || 'a service'}".`,
+      message: outcome.late
+        ? `The client cancelled "${booking.services?.title || 'a service'}" less than ${settings.free_cancellation_hours} hours before. You are paid as normal.`
+        : `The client cancelled their booking for "${booking.services?.title || 'a service'}".`,
       type: 'booking_update',
       referenceId: id,
     });
 
-    res.json({ message: amount > 0 ? 'Booking cancelled and refunded.' : 'Booking cancelled.', refunded: amount });
+    res.json({
+      message: outcome.late ? 'Booking cancelled. The full amount is charged.' : 'Booking cancelled. You pay nothing.',
+      status: outcome.status,
+      late: outcome.late,
+      refunded: money.moved ? money.refunded_amount : 0,
+    });
   } catch (error) {
     console.error('Client cancel error:', error.message);
     res.status(500).json({ error: 'Internal server error.' });
@@ -570,7 +764,7 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
 });
 
 /**
- * 2d. PUT /bookings/:id/paid - shared payment record for direct bookings.
+ * 2e. PUT /bookings/:id/paid - shared payment record for direct bookings.
  * The client taps "I've paid", the provider taps "Payment received".
  * No money moves through LifeKit; this is only a record both sides can see.
  */
@@ -588,7 +782,7 @@ router.put('/:id/paid', authenticateToken, async (req, res) => {
     if (booking.payment_method !== 'direct' || !(Number(booking.total_price) > 0)) {
       return res.status(409).json({ error: 'This booking has no direct payment to record.' });
     }
-    if (!['confirmed', 'completed', 'disputed'].includes(booking.status)) {
+    if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED, BOOKING_STATUS.DISPUTED].includes(normalizeBookingStatus(booking.status))) {
       return res.status(409).json({ error: 'The provider has to accept this booking first.' });
     }
 
@@ -640,13 +834,16 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
 
     // Only an accepted booking can be completed. Completed ones must not pay
     // out again, and disputed ones wait for an admin decision.
-    if (booking.status !== 'confirmed') {
+    const currentStatus = normalizeBookingStatus(booking.status);
+    if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION].includes(currentStatus)) {
       const reason = {
-        completed: 'This booking is already completed.',
-        disputed: 'This booking is under review. Our team will resolve the dispute.',
-        cancelled: 'This booking was cancelled.',
-        pending: 'The provider has to accept this booking first.',
-      }[booking.status] || `This booking is ${booking.status}.`;
+        [BOOKING_STATUS.COMPLETED]: 'This booking is already completed.',
+        [BOOKING_STATUS.DISPUTED]: 'This booking is under review. Our team will resolve the dispute.',
+        [BOOKING_STATUS.CANCELLED]: 'This booking was cancelled.',
+        [BOOKING_STATUS.LATE_CANCELLED]: 'This booking was cancelled.',
+        [BOOKING_STATUS.REFUNDED]: 'This booking was refunded.',
+        [BOOKING_STATUS.REQUESTED]: 'The provider has to accept this booking first.',
+      }[currentStatus] || `This booking is ${currentStatus}.`;
       return res.status(409).json({ error: reason });
     }
 
@@ -673,15 +870,15 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
         // the provider, so simultaneous confirmations can't pay twice.
         const { data: justCompleted } = await supabaseAdmin
           .from('bookings')
-          .update({ status: 'completed' })
+          .update({ status: BOOKING_STATUS.COMPLETED })
           .eq('id', id)
-          .eq('status', 'confirmed')
+          .in('status', [BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION])
           .select('id')
           .maybeSingle();
         if (!justCompleted) {
-          return res.json({ message: 'Booking already completed.', status: 'completed' });
+          return res.json({ message: 'Booking already completed.', status: BOOKING_STATUS.COMPLETED });
         }
-        await chatRoutes.insertSystemStatusMessage(id, 'completed');
+        await chatRoutes.insertSystemStatusMessage(id, BOOKING_STATUS.COMPLETED);
 
         // Pay the provider only when the client's money was held in the app;
         // direct bookings were paid to the provider outside LifeKit.
@@ -844,7 +1041,7 @@ router.get('/provider-schedule/:providerId', async (req, res) => {
       .from('bookings')
       .select('scheduled_time, status, duration_hours, pricing_type')
       .eq('provider_id', providerId)
-      .in('status', ['confirmed', 'pending']); 
+      .in('status', [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION]); 
 
     if (error) throw error;
 
@@ -900,3 +1097,5 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
 module.exports = router;
 module.exports.isValidServiceTotal = isValidServiceTotal;
+module.exports.isWithinBookingHorizon = isWithinBookingHorizon;
+module.exports.bookingHorizonEnd = bookingHorizonEnd;

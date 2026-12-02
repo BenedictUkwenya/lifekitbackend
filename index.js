@@ -23,12 +23,14 @@ const upgradeRoutes = require('./src/routes/upgradeRoutes');
 
 const reviewRoutes = require('./src/routes/reviewRoutes');
 const aiRoutes = require('./src/routes/aiRoutes');
+const kycRoutes = require('./src/routes/kycRoutes');
 const swapRoutes = require('./src/routes/swapRoutes');
 const cronRoutes = require('./src/routes/cronRoutes');
 const pushRoutes = require('./src/routes/pushRoutes');
 const waitlistRoutes = require('./src/routes/waitlistRoutes');
 const publicRoutes = require('./src/routes/publicRoutes');
 const paymentDetailsRoutes = require('./src/routes/paymentDetailsRoutes');
+const settingsRoutes = require('./src/routes/settingsRoutes');
 // ...
 
 
@@ -79,6 +81,7 @@ app.use('/services', serviceRoutes);
 app.use('/home', homeRoutes);
 app.use('/places', placeRoutes); 
 app.use('/bookings', bookingRoutes);
+app.use('/kyc', kycRoutes);
 app.use('/storage', storageRoutes);
 app.use('/wallet', walletRoutes);
 app.use('/admin', adminRoutes); // <--- Ensure Admin routes are registered
@@ -95,6 +98,7 @@ app.use('/push', pushRoutes);
 app.use('/waitlist', waitlistRoutes);
 app.use('/public', publicRoutes); // crawlable services directory (proxied by the website)
 app.use('/payment-details', paymentDetailsRoutes); // how providers accept direct payment
+app.use('/settings', settingsRoutes); // business numbers, changeable without a release
 
 
 // --- SERVER STARTUP (Modified for Vercel) ---

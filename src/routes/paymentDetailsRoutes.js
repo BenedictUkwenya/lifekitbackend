@@ -8,6 +8,10 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const {
+  BOOKING_STATUS,
+  normalizeBookingStatus,
+} = require('../config/bookingStatus');
 
 /** "ge29 nb00 ..." -> "GE29NB00..." */
 const normalizeIban = (v) => String(v || '').replace(/\s+/g, '').toUpperCase();
@@ -129,7 +133,7 @@ router.get('/booking/:bookingId', authenticateToken, async (req, res) => {
       .from('payment_details').select('*').eq('user_id', b.provider_id).maybeSingle();
 
     const reveal = b.payment_method === 'direct' && Number(b.total_price) > 0 &&
-      ['confirmed', 'completed'].includes(b.status) && !b.provider_confirmed_paid_at;
+      [BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED].includes(normalizeBookingStatus(b.status)) && !b.provider_confirmed_paid_at;
 
     res.json({
       methods: methodsOf(row),
@@ -137,7 +141,7 @@ router.get('/booking/:bookingId', authenticateToken, async (req, res) => {
       // Why bank details are hidden, so the app can explain it.
       bank_hidden_reason: reveal ? null
         : b.provider_confirmed_paid_at ? 'paid'
-        : b.status === 'pending' ? 'not_accepted' : 'unavailable',
+        : normalizeBookingStatus(b.status) === BOOKING_STATUS.REQUESTED ? 'not_accepted' : 'unavailable',
       client_marked_paid_at: b.client_marked_paid_at,
       provider_confirmed_paid_at: b.provider_confirmed_paid_at,
     });

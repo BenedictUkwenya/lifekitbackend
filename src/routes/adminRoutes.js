@@ -5,6 +5,11 @@ const { supabaseAdmin } = require('../config/supabase');
 const authenticateAdmin = require('../middleware/adminMiddleware');
 const chatRoutes = require('./chatRoutes');
 const { heldInApp } = require('../config/payments');
+const { chargedAmount, roundTetri } = require('../services/pricing');
+const { getSettings } = require('../config/settings');
+const { PAYMENT_ACTION, RuleError, partialRefundSplit, workingDaysBetween } = require('../services/bookingRules');
+const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
+const { BOOKING_STATUS } = require('../config/bookingStatus');
 // ADDED: subMonths and format are needed for the charts
 const { startOfMonth, startOfWeek, startOfYear, subMonths, format } = require('date-fns');
 const { translateText } = require('../utils/autoTranslate');
@@ -36,7 +41,7 @@ router.use(authenticateAdmin);
 const COMMISSION_RATE = 0.08; // 8% commission
 const isOverdueBooking = (booking, now = new Date()) => {
   const normalizedStatus = String(booking?.status || '').toLowerCase();
-  if (normalizedStatus !== 'confirmed' || !booking?.scheduled_time) return false;
+  if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
   const scheduledAt = new Date(booking.scheduled_time);
   if (Number.isNaN(scheduledAt.getTime())) return false;
   return scheduledAt.getTime() < now.getTime();
@@ -258,7 +263,7 @@ router.get('/overview', async (req, res) => {
       supabaseAdmin.from('support_tickets').select('*', head).eq('status', 'open'),
       supabaseAdmin.from('user_reports').select('*', head).eq('status', 'pending'),
       supabaseAdmin.from('requested_categories').select('*', head).eq('status', 'pending'),
-      supabaseAdmin.from('bookings').select('status, scheduled_time').eq('status', 'confirmed'),
+      supabaseAdmin.from('bookings').select('status, scheduled_time').eq('status', BOOKING_STATUS.BOOKED),
     ]);
 
     const now = new Date();
@@ -671,12 +676,11 @@ router.get('/reports', async (req, res) => {
 });
 
 // GET /admin/disputes
-// Source of truth is the bookings table (status = 'disputed').
-// We left-join the disputes table to get the reason/initiator if a record exists.
-// This ensures no disputed booking is ever invisible to the admin.
+// Source of truth is the bookings table (status = 'disputed'), so no disputed
+// booking is ever invisible. Each row carries both sides' accounts and photos,
+// and how many working days it has been open against the decision target.
 router.get('/disputes', async (req, res) => {
   try {
-    // 1. All bookings currently in 'disputed' state
     const { data: disputedBookings, error: bookingsError } = await supabaseAdmin
       .from('bookings')
       .select(`
@@ -686,32 +690,46 @@ router.get('/disputes', async (req, res) => {
         provider:profiles!provider_id(full_name, email, profile_picture_url)
       `)
       .eq('status', 'disputed')
-      .order('updated_at', { ascending: false });
+      .order('updated_at', { ascending: true });
 
     if (bookingsError) throw bookingsError;
     if (!disputedBookings || disputedBookings.length === 0) return res.json([]);
 
-    // 2. Fetch matching dispute records (reason, initiator) for those bookings
     const bookingIds = disputedBookings.map(b => b.id);
     const { data: disputeRecords } = await supabaseAdmin
       .from('disputes')
       .select('*, initiator:initiator_id(full_name, email)')
-      .in('booking_id', bookingIds);
+      .in('booking_id', bookingIds)
+      .order('created_at', { ascending: true });
 
+    // Latest record per booking wins.
     const disputeByBookingId = {};
     (disputeRecords || []).forEach(d => { disputeByBookingId[d.booking_id] = d; });
 
-    // 3. Merge: every disputed booking is present; dispute data enriches it when available
+    const settings = await getSettings();
+    const now = new Date();
     const result = disputedBookings.map(booking => {
       const dispute = disputeByBookingId[booking.id] || null;
+      const openedAt = dispute?.created_at || booking.updated_at;
+      const daysOpen = workingDaysBetween(openedAt, now);
       return {
-        booking_id:     booking.id,
-        dispute_id:     dispute?.id || null,
-        reason:         dispute?.reason || null,
-        dispute_status: dispute?.status || 'open',
-        initiator:      dispute?.initiator || null,
-        created_at:     dispute?.created_at || booking.updated_at,
-        bookings:       booking,
+        booking_id:       booking.id,
+        dispute_id:       dispute?.id || null,
+        reason:           dispute?.reason || null,
+        reason_code:      dispute?.reason_code || null,
+        description:      dispute?.description || dispute?.reason || null,
+        photos:           dispute?.photos || [],
+        provider_response: dispute?.provider_response || null,
+        provider_photos:  dispute?.provider_photos || [],
+        provider_responded_at: dispute?.provider_responded_at || null,
+        dispute_status:   dispute?.status || 'open',
+        initiator:        dispute?.initiator || null,
+        created_at:       openedAt,
+        working_days_open: daysOpen,
+        decision_target_days: settings.dispute_decision_working_days,
+        overdue:          daysOpen >= settings.dispute_decision_working_days,
+        charged_amount:   chargedAmount(booking),
+        bookings:         booking,
       };
     });
 
@@ -722,126 +740,119 @@ router.get('/disputes', async (req, res) => {
 });
 
 // POST /admin/disputes/:bookingId/resolve
-// Resolves a disputed booking by booking_id. Works whether or not a dispute
-// record exists in the disputes table.
+// Body: { verdict: 'refund_client' | 'pay_provider' | 'partial_refund',
+//         refund_amount?: number (partial: what the customer gets back),
+//         note?: string }
+//   refund_client  -> 'refunded',  hold released in full (fee included)
+//   pay_provider   -> 'completed', full capture
+//   partial_refund -> 'completed', capture the part that goes ahead; the fee is
+//                     recalculated on it (brief task 12)
 router.post('/disputes/:bookingId/resolve', async (req, res) => {
   const { bookingId } = req.params;
   const { verdict } = req.body;
+  const note = typeof req.body.note === 'string' ? req.body.note.trim().slice(0, 1000) : null;
 
-  if (!['refund_client', 'pay_provider'].includes(verdict)) {
+  if (!['refund_client', 'pay_provider', 'partial_refund'].includes(verdict)) {
     return res.status(400).json({ error: 'Invalid verdict.' });
   }
 
   try {
     const { data: booking, error: bookingError } = await supabaseAdmin
-      .from('bookings')
-      .select('*')
-      .eq('id', bookingId)
-      .single();
+      .from('bookings').select('*').eq('id', bookingId).single();
+    if (bookingError || !booking) return res.status(404).json({ error: 'Booking not found.' });
 
-    if (bookingError || !booking) {
-      return res.status(404).json({ error: 'Booking not found.' });
+    let split = null;
+    if (verdict === 'partial_refund') {
+      const settings = await getSettings();
+      try {
+        split = partialRefundSplit(booking, req.body.refund_amount, settings.service_fee_percent);
+      } catch (err) {
+        if (err instanceof RuleError) return res.status(err.status).json({ error: err.message, code: err.code });
+        throw err;
+      }
     }
 
-    // Find the dispute record if one exists (not mandatory)
     const { data: dispute } = await supabaseAdmin
-      .from('disputes')
-      .select('id, status')
-      .eq('booking_id', bookingId)
-      .maybeSingle();
-
+      .from('disputes').select('id, status').eq('booking_id', bookingId)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (dispute && dispute.status === 'resolved') {
       return res.status(400).json({ error: 'Dispute already resolved.' });
     }
 
-    // Claim the booking first: only a still-disputed booking can be settled,
-    // so resolving twice (or a completed booking) can't move money again.
+    // Claim the booking first: only a still-disputed booking can be settled.
+    const newStatus = verdict === 'refund_client' ? BOOKING_STATUS.REFUNDED : BOOKING_STATUS.COMPLETED;
     const { data: claimed } = await supabaseAdmin
       .from('bookings')
-      .update({ status: verdict === 'refund_client' ? 'cancelled' : 'completed' })
-      .eq('id', bookingId)
-      .eq('status', 'disputed')
-      .select('id')
-      .maybeSingle();
+      .update({ status: newStatus, updated_at: new Date().toISOString() })
+      .eq('id', bookingId).eq('status', BOOKING_STATUS.DISPUTED)
+      .select('id').maybeSingle();
     if (!claimed) {
       return res.status(409).json({ error: `This booking is ${booking.status}, not disputed.` });
     }
 
-    if (verdict === 'refund_client') {
-      await supabaseAdmin.from('bookings').update({ status: 'cancelled' }).eq('id', bookingId);
-      await chatRoutes.insertSystemStatusMessage(bookingId, 'cancelled');
+    const action = { refund_client: PAYMENT_ACTION.RELEASE, pay_provider: PAYMENT_ACTION.CAPTURE, partial_refund: PAYMENT_ACTION.PARTIAL }[verdict];
+    let money;
+    try {
+      money = await settle(booking, action, { partial: split, note: `Dispute refund for Booking #${bookingId}` });
+    } catch (err) {
+      await supabaseAdmin.from('bookings').update({ status: BOOKING_STATUS.DISPUTED }).eq('id', bookingId);
+      if (err instanceof PaymentNotAvailableError) return res.status(503).json({ error: err.message, code: err.code });
+      throw err;
+    }
 
-      // Money moves only for bookings paid in the app; for direct bookings the
-      // verdict just closes the booking (client and provider settle between them).
-      if (heldInApp(booking)) {
-        const { data: clientWallet } = await supabaseAdmin
-          .from('wallets').select('*').eq('user_id', booking.client_id).maybeSingle();
-        if (!clientWallet) return res.status(409).json({ error: 'Client wallet not found.' });
-        const refundBalance = parseFloat(clientWallet.balance) + parseFloat(booking.total_price);
-        await supabaseAdmin.from('wallets').update({ balance: refundBalance }).eq('id', clientWallet.id);
-        await supabaseAdmin.from('transactions').insert({
-          wallet_id: clientWallet.id, type: 'refund', amount: booking.total_price,
-          status: 'success', description: `Admin refund for Booking #${bookingId}`
-        });
-      }
-    } else {
-      await supabaseAdmin.from('bookings').update({ status: 'completed' }).eq('id', bookingId);
-      await chatRoutes.insertSystemStatusMessage(bookingId, 'completed');
-
-      if (heldInApp(booking)) {
-        const { data: providerWallet } = await supabaseAdmin
-          .from('wallets').select('*').eq('user_id', booking.provider_id).maybeSingle();
-        if (!providerWallet) return res.status(409).json({ error: 'Provider wallet not found.' });
-        // Same commission as a normal completion (bookingRoutes).
-        const { data: providerProfile } = await supabaseAdmin
-          .from('profiles').select('trial_end_date').eq('id', booking.provider_id).maybeSingle();
-        const isTrialActive = providerProfile?.trial_end_date &&
-          new Date(providerProfile.trial_end_date) > new Date();
-        const commissionRate = isTrialActive ? 0.03 : 0.08;
-        const earnings = parseFloat((parseFloat(booking.total_price) * (1 - commissionRate)).toFixed(2));
-        const newBalance = parseFloat(providerWallet.balance) + earnings;
-        await supabaseAdmin.from('wallets').update({ balance: newBalance }).eq('id', providerWallet.id);
+    // Legacy wallet bookings: the provider's share goes to their wallet.
+    if (heldInApp(booking) && verdict !== 'refund_client') {
+      const { data: providerWallet } = await supabaseAdmin
+        .from('wallets').select('*').eq('user_id', booking.provider_id).maybeSingle();
+      if (providerWallet) {
+        const settings = await getSettings();
+        const base = split ? split.captured_service_price : Number(booking.total_price);
+        const earnings = roundTetri(base * (1 - settings.provider_commission_percent / 100));
+        await supabaseAdmin.from('wallets')
+          .update({ balance: roundTetri(parseFloat(providerWallet.balance) + earnings) }).eq('id', providerWallet.id);
         await supabaseAdmin.from('transactions').insert({
           wallet_id: providerWallet.id, type: 'earning', amount: earnings,
-          status: 'success', description: `Admin payout for Booking #${bookingId} (commission ${commissionRate * 100}%)`
+          status: 'success', description: `Dispute payout for Booking #${bookingId}`,
         });
       }
     }
 
-    // Mark the dispute record as resolved if one exists
+    await chatRoutes.insertSystemStatusMessage(bookingId, newStatus);
+
     if (dispute) {
-      await supabaseAdmin
-        .from('disputes')
-        .update({ status: 'resolved', admin_verdict: verdict })
-        .eq('id', dispute.id);
+      const resolution = {
+        status: 'resolved',
+        admin_verdict: verdict,
+        resolution: verdict,
+        refund_amount: money.refunded_amount,
+        admin_note: note,
+        resolved_at: new Date().toISOString(),
+        resolved_by: req.user?.id || null,
+      };
+      const { error } = await supabaseAdmin.from('disputes').update(resolution).eq('id', dispute.id);
+      // Schema before 20261205: keep the essentials.
+      if (error) {
+        await supabaseAdmin.from('disputes').update({ status: 'resolved', admin_verdict: verdict }).eq('id', dispute.id);
+      }
     }
 
-    // Notify both parties. Only mention wallets when money was held in the app.
-    const moneyMoved = heldInApp(booking);
+    const gel = (n) => `${Number(n || 0).toFixed(2)} GEL`;
+    const clientMsg = {
+      refund_client: 'We decided in your favour. You get the full amount back, service fee included.',
+      pay_provider: 'We reviewed both sides and decided the booking goes ahead. The provider is paid.',
+      partial_refund: `We decided on a partial refund: ${gel(money.refunded_amount)} comes back to you.`,
+    }[verdict];
+    const providerMsg = {
+      refund_client: 'We reviewed both sides and refunded the customer in full. There is no payout for this booking.',
+      pay_provider: 'We decided in your favour. You are paid as normal.',
+      partial_refund: `We decided on a partial refund. Your payout is based on ${gel(split?.captured_service_price)}.`,
+    }[verdict];
     await supabaseAdmin.from('notifications').insert([
-      {
-        user_id: booking.client_id,
-        title: verdict === 'refund_client' && moneyMoved ? 'Dispute Resolved: Refunded 💸' : 'Dispute Resolved',
-        message: verdict === 'refund_client'
-          ? (moneyMoved
-            ? 'Admin resolved the dispute. Your funds have been refunded to your wallet.'
-            : 'Admin resolved the dispute in your favour and the booking was cancelled.')
-          : 'Admin resolved the dispute in favor of the provider.',
-        type: 'dispute_resolved', reference_id: bookingId, is_read: false,
-      },
-      {
-        user_id: booking.provider_id,
-        title: verdict === 'pay_provider' && moneyMoved ? 'Dispute Resolved: Paid 💰' : 'Dispute Resolved',
-        message: verdict === 'pay_provider'
-          ? (moneyMoved
-            ? 'Admin resolved the dispute. Funds have been released to your wallet.'
-            : 'Admin resolved the dispute in your favour and the booking was marked completed.')
-          : 'Admin resolved the dispute in favor of the client.',
-        type: 'dispute_resolved', reference_id: bookingId, is_read: false,
-      },
+      { user_id: booking.client_id, title: 'Dispute decided', message: clientMsg, type: 'dispute_resolved', reference_id: bookingId, is_read: false },
+      { user_id: booking.provider_id, title: 'Dispute decided', message: providerMsg, type: 'dispute_resolved', reference_id: bookingId, is_read: false },
     ]);
 
-    res.json({ message: `Dispute resolved: ${verdict}`, booking_id: bookingId });
+    res.json({ message: `Dispute resolved: ${verdict}`, booking_id: bookingId, status: newStatus, ...money, split });
   } catch (error) {
     console.error('Dispute resolve error:', error.message);
     res.status(500).json({ error: error.message });

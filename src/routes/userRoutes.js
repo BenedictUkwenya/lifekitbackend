@@ -8,6 +8,8 @@ const { describePrefs, CATEGORIES } = require('../config/notificationChannels');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateText } = require('../utils/autoTranslate');
 const { getDeletionBlocker, deleteAccount } = require('../services/accountDeletionService');
+const { getSettings } = require('../config/settings');
+const { BOOKING_STATUS } = require('../config/bookingStatus');
 
 // ── i18n helper ───────────────────────────────────────────────────────────────
 function getLang(req) {
@@ -450,7 +452,11 @@ router.get('/counts', authenticateToken, async (req, res) => {
           .from('bookings')
           .select('*', { count: 'exact', head: true })
           .or(`client_id.eq.${userId},provider_id.eq.${userId}`)
-          .in('status', ['pending', 'confirmed']);
+          .in('status', [
+            BOOKING_STATUS.REQUESTED,
+            BOOKING_STATUS.BOOKED,
+            BOOKING_STATUS.AWAITING_CONFIRMATION,
+          ]);
 
     if (activeBookingsError) throw activeBookingsError;
 
@@ -459,19 +465,18 @@ router.get('/counts', authenticateToken, async (req, res) => {
     // the response is frozen, so a fire-and-forget release never happened.
     await (async () => {
       try {
+        const { auto_complete_hours } = await getSettings();
         const now    = new Date();
-        const cutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const cutoff = new Date(now.getTime() - auto_complete_hours * 60 * 60 * 1000);
 
-        // Find bookings where the provider confirmed but the client ghosted
-        // and the window has elapsed.
+        // The brief's rule: 48h after the booking time, with no confirmation
+        // and no dispute, the booking completes itself.
         const { data: ghostedBookings } = await supabaseAdmin
           .from('bookings')
           .select('id, client_id, provider_id, total_price, payment_method, services(title)')
           .or(`client_id.eq.${userId},provider_id.eq.${userId}`)
-          .eq('provider_confirmed', true)
-          .eq('client_confirmed', false)
-          .in('status', ['confirmed', 'pending'])
-          .lte('updated_at', cutoff.toISOString());
+          .eq('status', BOOKING_STATUS.AWAITING_CONFIRMATION)
+          .lte('scheduled_time', cutoff.toISOString());
 
         if (!ghostedBookings || ghostedBookings.length === 0) return;
 
@@ -483,9 +488,9 @@ router.get('/counts', authenticateToken, async (req, res) => {
             // arriving together can't both release (and double-pay) it.
             const { data: released } = await supabaseAdmin
               .from('bookings')
-              .update({ status: 'completed', updated_at: new Date().toISOString() })
+              .update({ status: BOOKING_STATUS.COMPLETED, updated_at: new Date().toISOString() })
               .eq('id', booking.id)
-              .in('status', ['confirmed', 'pending'])
+              .eq('status', BOOKING_STATUS.AWAITING_CONFIRMATION)
               .select('id')
               .maybeSingle();
             if (!released) continue;
@@ -577,7 +582,7 @@ router.get('/counts', authenticateToken, async (req, res) => {
           .from('bookings')
           .select('id, scheduled_time, client_id, provider_id, services(title)')
           .or(`client_id.eq.${userId},provider_id.eq.${userId}`)
-          .eq('status', 'confirmed')
+          .eq('status', BOOKING_STATUS.BOOKED)
           .gte('scheduled_time', now.toISOString())
           .lte('scheduled_time', h48.toISOString());
 

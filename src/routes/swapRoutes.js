@@ -5,6 +5,7 @@ const authenticateToken = require('../middleware/authMiddleware');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser } = require('../services/notificationService');
+const { BOOKING_STATUS } = require('../config/bookingStatus');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -309,7 +310,7 @@ router.put('/:id/accept', authenticateToken, async (req, res) => {
         payment_method:   'direct',
         location_details: `Skill Swap`,
         service_type:     swap.service_type || 'Default',
-        status:           'confirmed',
+        status:           BOOKING_STATUS.BOOKED,
         comments:         swap.notes || 'Skill Swap',
       })
       .select()
@@ -347,7 +348,7 @@ router.put('/:id/accept', authenticateToken, async (req, res) => {
             payment_method:   'direct',
             location_details: 'Skill Swap',
             service_type:     swap.service_type || 'Default',
-            status:           'confirmed',
+            status:           BOOKING_STATUS.BOOKED,
             comments:         swap.notes || 'Skill Swap',
           })
           .select()

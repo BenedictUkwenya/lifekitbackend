@@ -76,6 +76,12 @@
       "message": "The provider declined your booking request.",
       "messageRefunded": "The provider declined. Your funds have been refunded."
     },
+    "bookingConfirm": {
+      "title": "Did your booking happen?",
+      "message": "Please confirm you received \"{service}\", or report a problem, within 48 hours.",
+      "reminderTitle": "Reminder: confirm your booking",
+      "reminderMessage": "Your booking for \"{service}\" will complete automatically unless you confirm it or report a problem."
+    },
     "bookingCompleted": {
       "titleClient": "Service Completed",
       "titleProvider": "Job Completed",

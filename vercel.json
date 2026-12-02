@@ -24,6 +24,10 @@
     {
       "path": "/cron/check-user-inactivity",
       "schedule": "0 9 * * 3"
+    },
+    {
+      "path": "/cron/check-bookings",
+      "schedule": "0 11 * * *"
     }
   ]
 }

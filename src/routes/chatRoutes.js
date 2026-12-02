@@ -2,16 +2,25 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase'); // Using Admin to bypass RLS
 const authenticateToken = require('../middleware/authMiddleware');
+const {
+  BOOKING_STATUS,
+  normalizeBookingStatus,
+  OPEN_BOOKING_STATUSES,
+} = require('../config/bookingStatus');
 
 const STATUS_EVENT_MESSAGES = {
-  confirmed: 'Booking confirmed',
-  completed: 'Service marked as completed',
-  cancelled: 'Booking cancelled',
-  disputed: 'Booking moved to dispute review'
+  [BOOKING_STATUS.REQUESTED]: 'Booking requested',
+  [BOOKING_STATUS.BOOKED]: 'Booking confirmed',
+  [BOOKING_STATUS.AWAITING_CONFIRMATION]: 'Service time reached — please confirm it happened',
+  [BOOKING_STATUS.COMPLETED]: 'Service marked as completed',
+  [BOOKING_STATUS.CANCELLED]: 'Booking cancelled',
+  [BOOKING_STATUS.LATE_CANCELLED]: 'Booking cancelled inside the free-cancellation window',
+  [BOOKING_STATUS.DISPUTED]: 'Booking moved to dispute review',
+  [BOOKING_STATUS.REFUNDED]: 'Booking refunded',
 };
 
 const insertSystemStatusMessage = async (bookingId, status) => {
-  const normalizedStatus = String(status || '').toLowerCase();
+  const normalizedStatus = normalizeBookingStatus(status);
   const content = STATUS_EVENT_MESSAGES[normalizedStatus];
   if (!content || !bookingId) return;
 
@@ -88,7 +97,7 @@ router.get('/', authenticateToken, async (req, res) => {
     });
 
     const conversationsMap = new Map();
-    const activeStatuses = new Set(['pending', 'confirmed', 'overdue', 'disputed']);
+    const activeStatuses = new Set([...OPEN_BOOKING_STATUSES, 'overdue']);
 
     bookings.forEach(booking => {
       let otherUser;
@@ -128,7 +137,7 @@ router.get('/', authenticateToken, async (req, res) => {
         last_message_at: newestMessage?.created_at || null,
       });
       conversation.unread_count += unreadForBooking;
-      if (activeStatuses.has(status)) {
+      if (activeStatuses.has(normalizeBookingStatus(status))) {
         conversation.is_active = true;
       }
 

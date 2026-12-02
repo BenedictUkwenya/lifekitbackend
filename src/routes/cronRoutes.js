@@ -15,6 +15,9 @@ const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser } = require('../services/notificationService');
+const { getSettings } = require('../config/settings');
+const { BOOKING_STATUS } = require('../config/bookingStatus');
+const chatRoutes = require('./chatRoutes');
 
 function verifyCronSecret(req, res) {
   const secret = process.env.CRON_SECRET;
@@ -267,6 +270,128 @@ router.get('/check-user-inactivity', async (req, res) => {
     return res.json({ ok: true, ...results });
   } catch (err) {
     console.error('[CRON] check-user-inactivity error:', err);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Booking lifecycle (task 3) ────────────────────────────────────────────────
+// Moves a booking forward once its service time has passed:
+//   booked                -> awaiting_confirmation, and asks the customer to confirm
+//   awaiting_confirmation -> one reminder after `confirmation_reminder_hours`
+//   awaiting_confirmation -> completed after `auto_complete_hours` (48h)
+// A dispute moves the booking out of both lists, so its money stays held.
+router.get('/check-bookings', async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+
+  try {
+    const { auto_complete_hours, confirmation_reminder_hours } = await getSettings();
+    const now = new Date();
+    const results = { awaiting: 0, reminded: 0, completed: 0, failed: 0 };
+
+    const { data: bookings, error } = await supabaseAdmin
+      .from('bookings')
+      .select('id, client_id, provider_id, scheduled_time, status, services(title)')
+      .in('status', [BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION])
+      .lte('scheduled_time', now.toISOString())
+      .limit(500);
+    if (error) throw error;
+    if (!bookings || bookings.length === 0) return res.json({ ok: true, ...results });
+
+    // One reminder per booking, however often the cron runs.
+    const { data: sentReminders } = await supabaseAdmin
+      .from('notifications')
+      .select('reference_id')
+      .eq('type', 'booking_confirm_reminder')
+      .in('reference_id', bookings.map((b) => b.id));
+    const reminded = new Set((sentReminders || []).map((n) => n.reference_id));
+
+    // Everyone's language, fetched once.
+    const userIds = [...new Set(bookings.flatMap((b) => [b.client_id, b.provider_id]))];
+    const { data: profiles } = await supabaseAdmin
+      .from('profiles').select('id, language').in('id', userIds);
+    const langMap = {};
+    (profiles || []).forEach((p) => { langMap[p.id] = getUserLang(p); });
+
+    const reminderDue = new Date(now.getTime() - confirmation_reminder_hours * 60 * 60 * 1000);
+    const completeDue = new Date(now.getTime() - auto_complete_hours * 60 * 60 * 1000);
+
+    for (const booking of bookings) {
+      try {
+        const scheduledAt = new Date(booking.scheduled_time);
+        if (Number.isNaN(scheduledAt.getTime())) continue;
+        const service = booking.services?.title || 'your booking';
+        const clientLang = langMap[booking.client_id] || 'en';
+
+        if (booking.status === BOOKING_STATUS.BOOKED) {
+          const { data: moved } = await supabaseAdmin
+            .from('bookings')
+            .update({ status: BOOKING_STATUS.AWAITING_CONFIRMATION })
+            .eq('id', booking.id)
+            .eq('status', BOOKING_STATUS.BOOKED)
+            .select('id')
+            .maybeSingle();
+          if (!moved) continue;
+
+          results.awaiting++;
+          await chatRoutes.insertSystemStatusMessage(booking.id, BOOKING_STATUS.AWAITING_CONFIRMATION);
+          await notifyUser({
+            userId: booking.client_id,
+            title: t('notifications.bookingConfirm.title', clientLang),
+            message: t('notifications.bookingConfirm.message', clientLang, { service }),
+            type: 'booking_awaiting_confirmation',
+            referenceId: booking.id,
+          });
+          continue;
+        }
+
+        if (scheduledAt <= completeDue) {
+          // Conditional on the status, so a confirmation arriving at the same
+          // moment cannot complete (and later pay out) the booking twice.
+          const { data: completed } = await supabaseAdmin
+            .from('bookings')
+            .update({ status: BOOKING_STATUS.COMPLETED })
+            .eq('id', booking.id)
+            .eq('status', BOOKING_STATUS.AWAITING_CONFIRMATION)
+            .select('id')
+            .maybeSingle();
+          if (!completed) continue;
+
+          results.completed++;
+          await chatRoutes.insertSystemStatusMessage(booking.id, BOOKING_STATUS.COMPLETED);
+          await notifyUser({
+            userId: booking.client_id,
+            title: t('notifications.bookingCompleted.titleClient', clientLang),
+            message: t('notifications.bookingCompleted.messageClient', clientLang),
+            type: 'booking_completed',
+            referenceId: booking.id,
+          });
+          await notifyUser({
+            userId: booking.provider_id,
+            title: t('notifications.bookingCompleted.titleProvider', langMap[booking.provider_id] || 'en'),
+            message: t('notifications.bookingCompleted.messageProvider', langMap[booking.provider_id] || 'en'),
+            type: 'booking_completed',
+            referenceId: booking.id,
+          });
+        } else if (scheduledAt <= reminderDue && !reminded.has(booking.id)) {
+          await notifyUser({
+            userId: booking.client_id,
+            title: t('notifications.bookingConfirm.reminderTitle', clientLang),
+            message: t('notifications.bookingConfirm.reminderMessage', clientLang, { service }),
+            type: 'booking_confirm_reminder',
+            referenceId: booking.id,
+          });
+          results.reminded++;
+        }
+      } catch (e) {
+        results.failed++;
+        console.error(`[CRON] check-bookings failed for ${booking.id}:`, e.message);
+      }
+    }
+
+    console.log('[CRON] check-bookings completed:', results);
+    return res.json({ ok: true, ...results });
+  } catch (err) {
+    console.error('[CRON] check-bookings error:', err);
     return res.status(500).json({ error: err.message });
   }
 });
