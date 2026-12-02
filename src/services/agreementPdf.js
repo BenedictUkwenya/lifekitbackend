@@ -6,7 +6,6 @@
 // Names may be in Georgian, so text is split into runs and each run is drawn
 // with a font that has its letters (Noto Sans / Noto Sans Georgian, OFL).
 const path = require('path');
-const PDFDocument = require('pdfkit');
 
 const FONT_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts');
 const LATIN = path.join(FONT_DIR, 'NotoSans-Regular.ttf');
@@ -40,6 +39,8 @@ function tbilisiTimestamp(date) {
 
 /** Resolves to a Buffer. */
 function renderAgreementPdf({ agreement, fullName, idNumber, signedAt, userId }) {
+  // Loaded on demand so a PDF problem can never stop the whole API from booting.
+  const PDFDocument = require('pdfkit');
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
