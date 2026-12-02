@@ -21,9 +21,13 @@ const excerpt = (s, n = 220) => {
 const priceText = (svc) => {
   const p = Number(svc.price);
   if (!Number.isFinite(p) || p <= 0) return svc.is_skill_swap_available ? 'Skill swap' : 'Price on request';
-  const cur = (svc.currency || 'USD').toUpperCase();
-  const sym = { USD: '$', GEL: '₾', EUR: '€' }[cur] || `${cur} `;
-  return `${sym}${p % 1 ? p.toFixed(2) : p}${svc.pricing_type === 'hourly' ? '/hr' : ''}`;
+  const cur = (svc.currency || 'GEL').toUpperCase();
+  const amount = p % 1 ? p.toFixed(2) : p;
+  const hourly = svc.pricing_type === 'hourly' ? '/hr' : '';
+  // Lari: symbol after the amount (45 ₾).
+  if (cur === 'GEL') return `${amount} ₾${hourly}`;
+  const sym = { USD: '$', EUR: '€' }[cur] || `${cur} `;
+  return `${sym}${amount}${hourly}`;
 };
 
 async function loadDirectory() {
@@ -78,7 +82,7 @@ function jsonLd(list) {
       };
       const p = Number(s.price);
       if (Number.isFinite(p) && p > 0) {
-        item.offers = { '@type': 'Offer', price: p, priceCurrency: (s.currency || 'USD').toUpperCase() };
+        item.offers = { '@type': 'Offer', price: p, priceCurrency: (s.currency || 'GEL').toUpperCase() };
       }
       if (Number(s.total_reviews) > 0) {
         item.aggregateRating = { '@type': 'AggregateRating', ratingValue: Number(s.average_rating), reviewCount: Number(s.total_reviews) };

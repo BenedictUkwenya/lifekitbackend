@@ -131,7 +131,8 @@ router.get('/my-services', authenticateToken, async (req, res) => {
  * If Standard (e.g. Cleaning), create MULTIPLE services.
  */
 router.post('/', authenticateToken, async (req, res) => {
-    const { category_ids, currency = 'USD', is_skill_swap_available = true } = req.body; 
+    const { category_ids, is_skill_swap_available = true } = req.body;
+    const currency = 'GEL'; // brief: lari only
     const providerId = req.user.id; 
 
     if (!Array.isArray(category_ids) || category_ids.length === 0) {
@@ -281,7 +282,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     if (title !== undefined) updateData.title = title;
     if (description !== undefined) updateData.description = description;
     if (price !== undefined) updateData.price = price;
-    if (currency !== undefined) updateData.currency = currency;
+    if (currency !== undefined) updateData.currency = 'GEL'; // brief: lari only
     if (image_urls !== undefined) updateData.image_urls = image_urls;
     if (location_text !== undefined) updateData.location_text = location_text;
     if (latitude !== undefined) updateData.latitude = latitude;
