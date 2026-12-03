@@ -347,7 +347,7 @@ router.get('/check-bookings', async (req, res) => {
           await notifyUser({
             userId: booking.client_id,
             title: t('notifications.bookingConfirm.title', clientLang),
-            message: t('notifications.bookingConfirm.message', clientLang, { service }),
+            message: t('notifications.bookingConfirm.message', clientLang, { service, hours: auto_complete_hours }),
             type: 'booking_awaiting_confirmation',
             referenceId: booking.id,
           });
@@ -371,14 +371,14 @@ router.get('/check-bookings', async (req, res) => {
           await notifyUser({
             userId: booking.client_id,
             title: t('notifications.bookingCompleted.titleClient', clientLang),
-            message: t('notifications.bookingCompleted.messageClient', clientLang),
+            message: t('notifications.bookingCompleted.messageClient', clientLang, { service }),
             type: 'booking_completed',
             referenceId: booking.id,
           });
           await notifyUser({
             userId: booking.provider_id,
             title: t('notifications.bookingCompleted.titleProvider', langMap[booking.provider_id] || 'en'),
-            message: t('notifications.bookingCompleted.messageProvider', langMap[booking.provider_id] || 'en'),
+            message: t('notifications.bookingCompleted.messageProvider', langMap[booking.provider_id] || 'en', { service }),
             type: 'booking_completed',
             referenceId: booking.id,
           });

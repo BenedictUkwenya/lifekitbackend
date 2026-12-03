@@ -948,19 +948,22 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
         (partyProfiles || []).forEach((p) => {
           langMap[p.id] = getUserLang(p);
         });
+        const { data: completedService } = await supabaseAdmin
+          .from('services').select('title').eq('id', booking.service_id).maybeSingle();
+        const completedTitle = completedService?.title || 'your booking';
 
         await notifyUsers([
             {
               userId: booking.client_id,
               title: t('notifications.bookingCompleted.titleClient', langMap[booking.client_id] || 'en'),
-              message: t('notifications.bookingCompleted.messageClient', langMap[booking.client_id] || 'en'),
+              message: t('notifications.bookingCompleted.messageClient', langMap[booking.client_id] || 'en', { service: completedTitle }),
               type: 'booking_completed',
               referenceId: id,
             },
             {
               userId: booking.provider_id,
               title: t('notifications.bookingCompleted.titleProvider', langMap[booking.provider_id] || 'en'),
-              message: t('notifications.bookingCompleted.messageProvider', langMap[booking.provider_id] || 'en'),
+              message: t('notifications.bookingCompleted.messageProvider', langMap[booking.provider_id] || 'en', { service: completedTitle }),
               type: 'booking_completed',
               referenceId: id,
             },
