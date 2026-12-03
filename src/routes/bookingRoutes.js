@@ -7,6 +7,7 @@ const { t, getUserLang } = require('../utils/translate');
 const { notifyUser, notifyUsers } = require('../services/notificationService');
 const { IN_APP_PAYMENTS, heldInApp } = require('../config/payments');
 const { getSettings } = require('../config/settings');
+const { hasStarted } = require('../utils/bookingTiming');
 const { priceBooking, chargedAmount } = require('../services/pricing');
 const {
   BOOKING_STATUS,
@@ -864,6 +865,14 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
         [BOOKING_STATUS.REQUESTED]: 'The provider has to accept this booking first.',
       }[currentStatus] || `This booking is ${currentStatus}.`;
       return res.status(409).json({ error: reason });
+    }
+
+    // Nobody can confirm a service that hasn't happened yet.
+    if (!hasStarted(booking)) {
+      return res.status(409).json({
+        error: 'You can confirm the service once its scheduled time has started.',
+        code: 'not_started',
+      });
     }
 
     let updateData = {};
