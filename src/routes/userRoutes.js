@@ -162,9 +162,12 @@ router.put('/profile', authenticateToken, async (req, res) => {
       updateData.full_name = name;
     }
     if (profile_picture_url !== undefined) updateData.profile_picture_url = profile_picture_url;
-    if (username !== undefined) updateData.username = username;
-    if (phone_number !== undefined) updateData.phone_number = phone_number;
-    if (bio !== undefined) updateData.bio = bio;
+    // Blank optional fields are stored as null, not '': the app shows its
+    // "No bio added" hint (and similar) only for null.
+    const blankToNull = (v) => (typeof v === 'string' && v.trim() === '' ? null : v);
+    if (username !== undefined) updateData.username = blankToNull(username);
+    if (phone_number !== undefined) updateData.phone_number = blankToNull(phone_number);
+    if (bio !== undefined) updateData.bio = blankToNull(bio);
     if (job_title !== undefined) updateData.job_title = job_title;
     if (typeof email_notifications_enabled === 'boolean') {
       updateData.email_notifications_enabled = email_notifications_enabled;
