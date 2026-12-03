@@ -20,6 +20,7 @@ const TABLE = 'platform_settings';
  */
 const DEFAULTS = {
   currency: { value: 'GEL', type: 'string', label: 'Currency' },
+  market_city: { value: 'Tbilisi, Georgia', type: 'string', label: 'Market city (AI City Pulse location)' },
 
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
   booking_horizon_days: { value: 25, type: 'number', min: 1, max: 365, label: 'Booking horizon (days)' },

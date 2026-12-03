@@ -31,6 +31,11 @@ const REQUEST_TIMEOUT = 8000; // ms — bail early rather than stalling a save
  * @param {string} targetLang  - BCP-47 language code: 'ka' | 'ru'
  * @returns {Promise<string>}
  */
+// Georgian has no capitals in running text; MyMemory returns Mtavruli
+// (U+1C90-U+1CBF) initials such as "Აქსესუარების". Map them to Mkhedruli.
+const toMkhedruli = (str) =>
+  String(str).replace(/[Ა-ᲺᲽ-Ჿ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xbc0));
+
 function translateText(text, targetLang) {
   return new Promise((resolve) => {
     if (!text || typeof text !== 'string' || !text.trim()) {
@@ -56,7 +61,7 @@ function translateText(text, targetLang) {
               json.responseData?.translatedText &&
               json.responseData.translatedText !== 'INVALID LANGUAGE PAIR'
             ) {
-              resolve(json.responseData.translatedText);
+              resolve(toMkhedruli(json.responseData.translatedText));
             } else {
               console.warn(`[autoTranslate] MyMemory status ${json.responseStatus} for lang=${targetLang}: "${text.substring(0, 40)}…"`);
               resolve(text); // fallback to original
@@ -116,4 +121,4 @@ async function translateFields({ title = '', description = '' } = {}) {
   };
 }
 
-module.exports = { translateText, translateFields };
+module.exports = { translateText, translateFields, toMkhedruli };

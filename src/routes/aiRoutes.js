@@ -3,6 +3,7 @@ const router = express.Router();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const authenticateToken = require('../middleware/authMiddleware');
 const { supabaseAdmin } = require('../config/supabase');
+const { getSetting } = require('../config/settings');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -776,12 +777,13 @@ NOTE: Use the original title from the data when copying it (don't translate prop
 // Module 2.5/2.7 — AI City Pulse & Notification Injection
 // Body: { lat, lng, city, local_time }
 router.post('/city-pulse', authenticateToken, async (req, res) => {
-  const { lat, lng, city, local_time } = req.body;
+  const { local_time } = req.body; // lat, lng, city are accepted but unused
   const userId = req.user.id;
 
-  if (!city || typeof city !== 'string' || city.trim().length === 0) {
-    return res.status(400).json({ error: 'city is required.' });
-  }
+  // LifeKit only operates in its market city. The client sends profiles.country,
+  // which defaulted to 'Nigeria' for most accounts, so insights talked about
+  // Nigeria. Always use the configured market city instead (`city` is ignored).
+  const marketCity = String((await getSetting('market_city')) || 'Tbilisi, Georgia');
 
   if (!local_time || typeof local_time !== 'string') {
     return res.status(400).json({ error: 'local_time is required.' });
@@ -830,11 +832,7 @@ If it's morning, suggest starting the day. If it's evening, suggest relaxing or 
 Always tie it back to their location.
 
 USER PROFILE: ${userBio || 'Not provided'}
-LOCATION: ${/^georgia$/i.test(city.trim())
-    // "Georgia" here is LifeKit's market (the country), not the US state —
-    // without this the model suggests Savannah or Atlanta.
-    ? 'Georgia (the country in the South Caucasus, e.g. Tbilisi, Batumi, Kutaisi; NOT the US state)'
-    : city.trim()}
+LOCATION: ${marketCity} (Georgia is the country in the South Caucasus, NOT the US state)
 LOCAL TIME: ${local_time.trim()}
 
 Return ONLY valid JSON in this exact format:
