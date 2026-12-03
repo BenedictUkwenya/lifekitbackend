@@ -149,7 +149,7 @@ router.post('/onboarding-plan/progress', authenticateToken, async (req, res) => 
 // 2. UPDATE PROFILE (Fixed: Ensures Email exists for Upsert)
 // =============================================================================
 router.put('/profile', authenticateToken, async (req, res) => {
-  const { full_name, profile_picture_url, username, phone_number, bio, job_title, email_notifications_enabled } = req.body;
+  const { full_name, profile_picture_url, username, phone_number, bio, job_title, email_notifications_enabled, nationality } = req.body;
   const userId = req.user.id;
 
   try {
@@ -168,6 +168,14 @@ router.put('/profile', authenticateToken, async (req, res) => {
     if (username !== undefined) updateData.username = blankToNull(username);
     if (phone_number !== undefined) updateData.phone_number = blankToNull(phone_number);
     if (bio !== undefined) updateData.bio = blankToNull(bio);
+    if (nationality !== undefined) {
+      // ISO 3166 code (e.g. 'GE'); empty clears it.
+      const code = typeof nationality === 'string' ? nationality.trim().toUpperCase() : '';
+      if (code && !/^[A-Z]{2}$/.test(code)) {
+        return res.status(400).json({ error: 'Invalid nationality.', code: 'invalid_nationality' });
+      }
+      updateData.nationality = code || null;
+    }
     if (job_title !== undefined) updateData.job_title = job_title;
     if (typeof email_notifications_enabled === 'boolean') {
       updateData.email_notifications_enabled = email_notifications_enabled;

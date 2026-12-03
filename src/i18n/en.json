@@ -103,6 +103,10 @@
       "clientMarkedMessage": "The client marked \"{{service}}\" as paid. Please check and confirm you received it.",
       "providerConfirmedTitle": "Payment received ✅",
       "providerConfirmedMessage": "The provider confirmed they received your payment for \"{{service}}\"."
+    },
+    "chatMessage": {
+      "title": "New message 💬",
+      "message": "{{name}} about \"{{service}}\": {{text}}"
     }
   },
   "errors": {

@@ -103,6 +103,10 @@
       "clientMarkedMessage": "კლიენტმა \"{{service}}\" გადახდილად მონიშნა. გთხოვთ, შეამოწმოთ და დაადასტუროთ, რომ თანხა მიიღეთ.",
       "providerConfirmedTitle": "გადახდა მიღებულია ✅",
       "providerConfirmedMessage": "პროვაიდერმა დაადასტურა, რომ \"{{service}}\"-ის გადახდა მიიღო."
+    },
+    "chatMessage": {
+      "title": "ახალი შეტყობინება 💬",
+      "message": "{{name}} — „{{service}}“: {{text}}"
     }
   },
   "errors": {

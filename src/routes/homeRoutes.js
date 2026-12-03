@@ -105,7 +105,7 @@ router.get('/popular-services', async (req, res) => {
     let { data: services, error } = await supabase
       .from('services')
       .select(
-        '*, profiles(id, full_name, profile_picture_url, subscription_tier), service_categories(name, name_translations)',
+        '*, profiles(id, full_name, profile_picture_url, subscription_tier, nationality), service_categories(name, name_translations)',
       )
       .eq('status', 'active')
       .limit(120);
@@ -146,7 +146,7 @@ router.get('/explore', async (req, res) => {
     ] = await Promise.all([
       supabase
         .from('profiles')
-        .select('id, full_name, profile_picture_url, subscription_tier')
+        .select('id, full_name, profile_picture_url, subscription_tier, nationality')
         .in('subscription_tier', ['business', 'pro']),
       supabase
         .from('service_categories')
@@ -156,7 +156,7 @@ router.get('/explore', async (req, res) => {
       supabase
         .from('services')
         .select(
-          '*, profiles(id, full_name, profile_picture_url, subscription_tier), service_categories(name, name_translations)',
+          '*, profiles(id, full_name, profile_picture_url, subscription_tier, nationality), service_categories(name, name_translations)',
         )
         .eq('status', 'active')
         .limit(200),
@@ -263,7 +263,7 @@ router.get('/search', async (req, res) => {
             .from('services')
             .select(`
                 *,
-                profiles!provider_id (id, full_name, profile_picture_url),
+                profiles!provider_id (id, full_name, profile_picture_url, nationality),
                 service_categories (id, name, name_translations)
             `)
             .eq('status', 'active')
@@ -300,7 +300,7 @@ router.get('/search', async (req, res) => {
                 .from('services')
                 .select(`
                     *,
-                    profiles!provider_id (id, full_name, profile_picture_url),
+                    profiles!provider_id (id, full_name, profile_picture_url, nationality),
                     service_categories (id, name, name_translations)
                 `)
                 .eq('status', 'active') // Ensure active
@@ -321,7 +321,7 @@ router.get('/search', async (req, res) => {
         // 5. Search Providers (by name)
         const { data: providers } = await supabase
             .from('profiles')
-            .select('id, full_name, profile_picture_url')
+            .select('id, full_name, profile_picture_url, nationality')
             .ilike('full_name', `%${query}%`)
             .or('status.is.null,status.neq.deleted');
             // .eq('is_service_provider', true); // Uncomment if you have this flag

@@ -103,6 +103,10 @@
       "clientMarkedMessage": "Клиент отметил «{{service}}» как оплаченное. Проверьте и подтвердите получение.",
       "providerConfirmedTitle": "Оплата получена ✅",
       "providerConfirmedMessage": "Исполнитель подтвердил, что получил вашу оплату за «{{service}}»."
+    },
+    "chatMessage": {
+      "title": "Новое сообщение 💬",
+      "message": "{{name}} по «{{service}}»: {{text}}"
     }
   },
   "errors": {

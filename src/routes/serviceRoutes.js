@@ -546,6 +546,7 @@ router.get('/category/:categoryId', async (req, res) => {
                     id,
                     full_name, 
                     profile_picture_url,
+                    nationality,
                     subscription_tier
                 ), 
                 service_categories (name)
@@ -605,7 +606,7 @@ router.get('/provider/:providerId', async (req, res) => {
         // Fetch provider profile separately
         const { data: profile } = await supabase
             .from('profiles')
-            .select('full_name, profile_picture_url')
+            .select('full_name, profile_picture_url, nationality')
             .eq('id', providerId)
             .single();
 
@@ -634,7 +635,7 @@ router.get('/:id', async (req, res) => {
     try {
         const { data: service, error } = await supabase
             .from('services')
-            .select('*, profiles(full_name, profile_picture_url), service_categories(name, name_translations)') 
+            .select('*, profiles(full_name, profile_picture_url, nationality), service_categories(name, name_translations)') 
             .eq('id', id)
             .eq('status', 'active') 
             .single();

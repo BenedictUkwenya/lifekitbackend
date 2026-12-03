@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase'); // Using Admin to bypass RLS
 const authenticateToken = require('../middleware/authMiddleware');
+const { t, getUserLang } = require('../utils/translate');
 const {
   BOOKING_STATUS,
   normalizeBookingStatus,
@@ -289,10 +290,21 @@ router.post('/message', authenticateToken, async (req, res) => {
     if (msgError) throw msgError;
 
     // 5. Notify Receiver
+    // Written in the receiver's language; shown as an in-app popup.
+    const { data: people } = await supabaseAdmin
+      .from('profiles').select('id, full_name, language').in('id', [senderId, receiverId]);
+    const sender = (people || []).find((p) => p.id === senderId);
+    const receiver = (people || []).find((p) => p.id === receiverId);
+    const lang = getUserLang(receiver);
+    const preview = content.length > 60 ? `${content.substring(0, 60)}…` : content;
     await supabaseAdmin.from('notifications').insert({
       user_id: receiverId,
-      title: 'New Message 💬',
-      message: `Regarding ${booking.services?.title || 'Service'}: "${content.substring(0, 30)}..."`,
+      title: t('notifications.chatMessage.title', lang),
+      message: t('notifications.chatMessage.message', lang, {
+        name: (sender?.full_name || '').split(' ')[0] || 'LifeKit',
+        service: booking.services?.title || 'LifeKit',
+        text: preview,
+      }),
       type: 'chat_message',
       reference_id: booking_id,
       is_read: false
