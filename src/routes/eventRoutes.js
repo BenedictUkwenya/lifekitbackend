@@ -5,6 +5,7 @@ const { supabaseAdmin, supabase } = require('../config/supabase');
 const authenticateAdmin  = require('../middleware/adminMiddleware');
 const authenticateToken  = require('../middleware/authMiddleware');
 const { requireInAppPayments } = require('../config/payments');
+const { getSetting } = require('../config/settings');
 
 // =============================================================================
 // PUBLIC / USER ROUTES
@@ -212,7 +213,8 @@ router.post('/buy-ticket', authenticateToken, requireInAppPayments, async (req, 
     if (!event || event.is_active === false || ended) {
       return res.status(404).json({ error: 'This event is no longer available.' });
     }
-    const TICKET_SERVICE_FEE = 2.0; // mirrors EventBookingScreen._serviceFee
+    // Per-order fee from platform settings (the app shows the same value).
+    const TICKET_SERVICE_FEE = Number(await getSetting('event_ticket_fee')) || 0;
     const total_price = Math.round(((Number(event.price) || 0) * quantity + TICKET_SERVICE_FEE) * 100) / 100;
 
     const { data: wallet } = await supabaseAdmin

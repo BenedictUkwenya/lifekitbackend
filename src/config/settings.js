@@ -23,6 +23,7 @@ const DEFAULTS = {
   market_city: { value: 'Tbilisi, Georgia', type: 'string', label: 'Market city (AI City Pulse location)' },
 
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
+  event_ticket_fee: { value: 2, type: 'number', min: 0, max: 100, label: 'Event ticket service fee (GEL per order)' },
   booking_horizon_days: { value: 25, type: 'number', min: 1, max: 365, label: 'Booking horizon (days)' },
   free_cancellation_hours: { value: 24, type: 'number', min: 0, max: 720, label: 'Free cancellation (hours)' },
   auto_complete_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Auto-complete (hours)' },
