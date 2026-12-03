@@ -96,7 +96,7 @@ const FALLBACK_MODELS = [
   'gemini-3.1-flash-lite-preview',
 ];
 
-const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants to create a service. Based on their prompt, generate a professional title, a matching category (from: Theatre, Sport, Festival, Tourism, Music, Food, Plumbing, Electrical, Cleaning, Laundry, Hairdressing / Braiding / Barbers, Makeup Artists, Nail Techs, Personal Chef, Grocery Shoppers & Runners, Baby sitters, Pet Sitters, Event Companions, Movers, Painter, Handyman, Tour guide, Tutors, Roommate Matching Help, Activity Partners), a suggested hourly price in USD, and a short professional description. You MUST return ONLY valid JSON in this exact format:
+const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants to create a service. Based on their prompt, generate a professional title, a matching category (from: Theatre, Sport, Festival, Tourism, Music, Food, Plumbing, Electrical, Cleaning, Laundry, Hairdressing / Braiding / Barbers, Makeup Artists, Nail Techs, Personal Chef, Grocery Shoppers & Runners, Baby sitters, Pet Sitters, Event Companions, Movers, Painter, Handyman, Tour guide, Tutors, Roommate Matching Help, Activity Partners), a suggested hourly price in Georgian lari (GEL, a realistic Tbilisi market rate), and a short professional description. You MUST return ONLY valid JSON in this exact format:
 {
   "title": "string",
   "category": "string",
@@ -591,7 +591,8 @@ router.get('/opportunities', authenticateToken, requirePremiumAI, async (req, re
     const [{ data: profile, error: profileError }, { data: myServices }, { data: categories }] =
       await Promise.all([
         supabaseAdmin.from('profiles').select('bio, country').eq('id', userId).single(),
-        supabaseAdmin.from('services').select('title, category_id').eq('provider_id', userId).limit(20),
+        // Unsaved drafts aren't offered yet.
+        supabaseAdmin.from('services').select('title, category_id').eq('provider_id', userId).neq('status', 'draft').limit(20),
         supabaseAdmin.from('service_categories').select('id, name').limit(40),
       ]);
 
@@ -634,8 +635,8 @@ You MUST return STRICT JSON in this exact format:
       "title": "Service Name",
       "category": "Exact category name from the Platform Trends list above",
       "demand_level": "High" | "Medium",
-      "reason": "Why this is a good match for this user",
-      "suggested_price": "Price range in USD"
+      "reason": "One or two sentences on why this suits them, written TO the provider as \"you\" (never \"the provider\" or \"the user\")",
+      "suggested_price": "Price range in Georgian lari written with the ₾ sign after the number, realistic for Tbilisi, e.g. \"30–60 ₾ per visit\""
     }
   ]
 }

@@ -195,7 +195,10 @@ router.post('/', authenticateToken, async (req, res) => {
                 price: 0
             }));
 
-            const insertTitle = `${parentCat.name} Services`;
+            // "Cleaning Services" + " Services" read "Cleaning Services Services".
+            const insertTitle = /services?$/i.test(parentCat.name.trim())
+                ? parentCat.name.trim()
+                : `${parentCat.name.trim()} Services`;
             const insertDesc  = `Professional ${parentCat.name} services including ${options.map(o => o.name).join(', ')}.`;
 
             const { data, error } = await supabase
