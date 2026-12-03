@@ -27,17 +27,32 @@ function computeServiceFee(servicePrice, feePercent) {
   return roundTetri((price * percent) / 100);
 }
 
-/** The full breakdown for a booking, using the current settings. */
-async function priceBooking(servicePrice) {
-  const { service_fee_percent: feePercent, currency } = await getSettings();
+/**
+ * The bank's card commission, paid by the customer: a percentage of what goes
+ * through the card (service price + service fee), rounded to the tetri.
+ */
+function computeBankFee(subtotal, bankPercent) {
+  return computeServiceFee(subtotal, bankPercent);
+}
+
+/**
+ * The full breakdown for a booking, using the current settings.
+ * inApp: the customer pays by card through LifeKit, so the bank's commission
+ * is added. Direct payments to the Helper (cash / transfer) carry no bank fee.
+ */
+async function priceBooking(servicePrice, { inApp = false } = {}) {
+  const { service_fee_percent: feePercent, bank_fee_percent: bankPercent, currency } = await getSettings();
   const price = roundTetri(servicePrice);
   const fee = computeServiceFee(price, feePercent);
+  const bankFee = inApp ? computeBankFee(price + fee, bankPercent) : 0;
 
   return {
     service_price: price,
     service_fee: fee,
-    total_amount: roundTetri(price + fee),
+    bank_fee: bankFee,
+    total_amount: roundTetri(price + fee + bankFee),
     service_fee_percent: feePercent,
+    bank_fee_percent: inApp ? bankPercent : 0,
     currency,
   };
 }
@@ -51,4 +66,4 @@ function chargedAmount(booking) {
   return Number.isFinite(amount) && amount > 0 ? roundTetri(amount) : 0;
 }
 
-module.exports = { roundTetri, computeServiceFee, priceBooking, chargedAmount };
+module.exports = { roundTetri, computeServiceFee, computeBankFee, priceBooking, chargedAmount };

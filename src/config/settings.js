@@ -23,7 +23,15 @@ const DEFAULTS = {
   market_city: { value: 'Tbilisi, Georgia', type: 'string', label: 'Market city (AI City Pulse location)' },
 
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
-  free_plan_services: { value: 1, type: 'number', min: 0, max: 50, label: 'Services allowed on the Free plan' },
+  free_plan_services: { value: 1, type: 'number', min: 0, max: 50, label: 'Listings on Helper Free' },
+  helper_plus_listings: { value: 3, type: 'number', min: 1, max: 100, label: 'Listings on Helper Plus' },
+  free_groups_created: { value: 2, type: 'number', min: 0, max: 100, label: 'Groups a LifeKit Free member can create' },
+  gracy_daily_limit_free: { value: 0, type: 'number', min: 0, max: 1000, label: 'Gracy messages per day on LifeKit Free (0 = Gracy not included on Free)' },
+  paid_plans_enabled: { value: false, type: 'boolean', label: 'Paid plans can be bought (off until launch date)' },
+  plan_lifekit_plus_monthly: { value: 12, type: 'number', min: 0, max: 1000, label: 'LifeKit Plus price (GEL / month)' },
+  plan_helper_plus_monthly: { value: 15, type: 'number', min: 0, max: 1000, label: 'Helper Plus price (GEL / month)' },
+  plan_helper_pro_monthly: { value: 39, type: 'number', min: 0, max: 1000, label: 'Helper Pro price (GEL / month)' },
+  plan_yearly_months: { value: 10, type: 'number', min: 1, max: 12, label: 'Yearly billing charges this many months' },
   event_ticket_fee: { value: 2, type: 'number', min: 0, max: 100, label: 'Event ticket service fee (GEL per order)' },
   booking_horizon_days: { value: 25, type: 'number', min: 1, max: 365, label: 'Booking horizon (days)' },
   free_cancellation_hours: { value: 24, type: 'number', min: 0, max: 720, label: 'Free cancellation (hours)' },
@@ -34,7 +42,15 @@ const DEFAULTS = {
   payout_delay_business_days: { value: 1, type: 'number', min: 0, max: 30, label: 'Payout delay (business days)' },
   preauth_validity_days: { value: 30, type: 'number', min: 1, max: 30, label: 'Pre-authorisation validity (days)' },
   preauth_alert_day: { value: 27, type: 'number', min: 1, max: 30, label: 'Unresolved booking alert (day)' },
-  provider_commission_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission (%)' },
+  // Helpers pay the launch rate for their first N days (from approval), then
+  // the "after" rate. The after rate isn't decided yet, so it starts equal.
+  provider_commission_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Provider commission, launch period (%)' },
+  provider_commission_launch_days: { value: 90, type: 'number', min: 0, max: 3650, label: 'Launch commission period (days from approval)' },
+  provider_commission_after_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Provider commission after the launch period (%)' },
+  // The bank's card commission, added to the customer's total at checkout.
+  // Only applies when the customer pays by card in the app, not to direct
+  // (cash / transfer) payments to the Helper.
+  bank_fee_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Bank commission, paid by the customer (%)' },
 
   certificate_max_age_months: { value: 3, type: 'number', min: 1, max: 60, label: 'Criminal record certificate max age (months)' },
   certificate_renewal_months: { value: 12, type: 'number', min: 1, max: 120, label: 'Criminal record certificate renewal (months)' },

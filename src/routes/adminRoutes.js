@@ -43,7 +43,9 @@ function localiseService(svc, lang) {
 // Apply Admin Security to all routes
 router.use(authenticateAdmin);
 
-const COMMISSION_RATE = 0.08; // 8% commission
+// Commission rate for the legacy wallet reports comes from settings (was a
+// hard-coded 8% that disagreed with platform_settings).
+const commissionRate = async () => (Number((await getSettings()).provider_commission_percent) || 0) / 100;
 const isOverdueBooking = (booking, now = new Date()) => {
   const normalizedStatus = String(booking?.status || '').toLowerCase();
   if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
@@ -87,8 +89,9 @@ router.get('/analytics', async (req, res) => {
     const totalRevenue = transactionsRes.data.reduce((sum, t) => sum + Number(t.amount), 0);
     const totalWithdrawals = withdrawalsRes.data.reduce((sum, t) => sum + Math.abs(Number(t.amount)), 0);
     
-    // Logic: Your profit is 8% of total revenue
-    const grossProfit = totalRevenue * COMMISSION_RATE; 
+    // Profit = commission on total revenue (rate from settings)
+    const COMMISSION_RATE = await commissionRate();
+    const grossProfit = totalRevenue * COMMISSION_RATE;
     // Available to withdraw = Profit - What you already took out
     const availableBalance = grossProfit - totalWithdrawals;
 
@@ -198,7 +201,7 @@ router.post('/withdraw', async (req, res) => {
         ]);
         if (paymentsRes.error) throw paymentsRes.error;
         if (withdrawalsRes.error) throw withdrawalsRes.error;
-        const earned = paymentsRes.data.reduce((sum, t) => sum + Number(t.amount), 0) * COMMISSION_RATE;
+        const earned = paymentsRes.data.reduce((sum, t) => sum + Number(t.amount), 0) * (await commissionRate());
         const withdrawn = withdrawalsRes.data.reduce((sum, t) => sum + Math.abs(Number(t.amount)), 0);
         if (numericAmount > earned - withdrawn + 0.0001) {
             return res.status(400).json({ error: "Amount exceeds available balance" });

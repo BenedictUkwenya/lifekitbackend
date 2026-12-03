@@ -129,7 +129,8 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
  */
 function payoutLine(booking, commissionPercent = 0) {
   const servicePrice = Number(booking.service_price ?? booking.total_price) || 0;
-  const total = Number(booking.total_amount) || servicePrice + (Number(booking.service_fee) || 0);
+  const total = Number(booking.total_amount)
+    || servicePrice + (Number(booking.service_fee) || 0) + (Number(booking.bank_fee) || 0);
   const captured = booking.captured_amount == null ? total : Number(booking.captured_amount) || 0;
   const servicePart = total > 0 ? round2((captured * servicePrice) / total) : 0;
   const commission = round2((servicePart * Number(commissionPercent || 0)) / 100);

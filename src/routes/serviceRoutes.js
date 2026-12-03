@@ -1,6 +1,8 @@
 // src/routes/serviceRoutes.js
 const { getAccountChecks } = require('../services/accountChecks');
 const { getSettings } = require('../config/settings');
+const { listingLimit, PLAN_HIDDEN } = require('../config/plans');
+const { enforceListings } = require('../services/planEnforcement');
 const express = require('express');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
@@ -47,23 +49,13 @@ function localiseService(svc, lang) {
   };
 }
 
-const SERVICE_LIMITS_BY_TIER = {
-    free: 1,   // fallback only: the live value is the free_plan_services setting
-    plus: 1,
-    pro: 3,
-    business: Infinity
-};
-
 /**
- * The plan rules that apply to a provider right now (trial counts as Pro).
- * freeLimit comes from the free_plan_services setting.
+ * The listing rules that apply to a Helper right now (see config/plans.js):
+ * Free = free_plan_services, Plus = helper_plus_listings, Pro = unlimited;
+ * the launch trial counts as Plus.
  */
-function resolveServicePlan(profile, freeLimit = SERVICE_LIMITS_BY_TIER.free) {
-    const limits = { ...SERVICE_LIMITS_BY_TIER, free: freeLimit };
-    const tier = normalizeTier(profile?.subscription_tier);
-    const isTrial = !!(profile?.trial_end_date && new Date(profile.trial_end_date) > new Date());
-    const effectiveTier = isTrial && (limits[tier] ?? 0) < limits.pro ? 'pro' : tier;
-    return { tier: effectiveTier, isTrial, limit: limits[effectiveTier] ?? limits.free };
+function resolveServicePlan(profile, settings) {
+    return listingLimit(profile, settings);
 }
 
 const normalizeTier = (tier) => {
@@ -93,6 +85,9 @@ router.get('/my-services', authenticateToken, async (req, res) => {
     const lang = getLang(req);
 
     try {
+        // After a downgrade, park listings over the plan (no-op while paid plans are off).
+        await enforceListings(providerId).catch((e) => console.error('[plans] my-services', e.message));
+
         const { data: services, error } = await supabase
             .from('services')
             .select('*, service_categories(name, name_translations)')
@@ -106,10 +101,11 @@ router.get('/my-services', authenticateToken, async (req, res) => {
 
         const { data: planProfile } = await supabaseAdmin
             .from('profiles')
-            .select('subscription_tier, trial_end_date')
+            .select('subscription_tier, subscription_expiry, trial_end_date')
             .eq('id', providerId)
             .maybeSingle();
-        const plan = resolveServicePlan(planProfile, (await getSettings()).free_plan_services);
+        const plan = resolveServicePlan(planProfile, await getSettings());
+        const hiddenByPlan = (services || []).filter((s) => s.status === 'hidden' && s.hidden_reason === PLAN_HIDDEN).length;
 
         res.status(200).json({
             message: 'Your services fetched successfully!',
@@ -119,6 +115,8 @@ router.get('/my-services', authenticateToken, async (req, res) => {
                 is_trial: plan.isTrial,
                 limit: plan.limit === Infinity ? null : plan.limit, // null = unlimited
                 used: (services || []).length,
+                live: (services || []).filter((s) => s.status === 'active').length,
+                hidden_by_plan: hiddenByPlan, // > 0: let the Helper choose which stay live
             },
         });
 
@@ -186,7 +184,7 @@ router.post('/', authenticateToken, async (req, res) => {
         if (existingServicesError) throw existingServicesError;
 
         const currentServicesCount = existingServicesCount || 0;
-        const { limit: serviceLimit } = resolveServicePlan(profile, (await getSettings()).free_plan_services);
+        const { limit: serviceLimit } = resolveServicePlan(profile, await getSettings());
         if (serviceLimit !== Infinity && (currentServicesCount + servicesToCreateCount) > serviceLimit) {
             return res.status(403).json({ error: 'Plan limit reached', limit: serviceLimit, used: currentServicesCount });
         }
@@ -270,6 +268,34 @@ router.post('/', authenticateToken, async (req, res) => {
 /**
  * 3. PUT /services/:id - Update a Service & Availability
  */
+/**
+ * PUT /services/plan-live  { keep: [serviceId, ...] }
+ * After a downgrade the Helper chooses which listings stay live (up to their
+ * plan's limit); the rest stay saved but hidden.
+ */
+router.put('/plan-live', authenticateToken, async (req, res) => {
+    const providerId = req.user.id;
+    const keep = Array.isArray(req.body?.keep) ? req.body.keep.map(String) : null;
+    if (!keep) return res.status(400).json({ error: 'keep must be a list of listing ids.', code: 'invalid_keep' });
+    try {
+        const settings = await getSettings();
+        if (!settings.paid_plans_enabled) {
+            return res.status(409).json({ error: 'Plans are not active yet.', code: 'paid_plans_off' });
+        }
+        const { data: profile } = await supabaseAdmin.from('profiles')
+            .select('id, subscription_tier, subscription_expiry, trial_end_date').eq('id', providerId).maybeSingle();
+        const { limit } = resolveServicePlan(profile, settings);
+        if (limit !== Infinity && keep.length > limit) {
+            return res.status(403).json({ error: 'Plan limit reached', code: 'plan_limit', limit });
+        }
+        const result = await enforceListings(providerId, { settings, profile, keepIds: keep });
+        res.json(result);
+    } catch (error) {
+        console.error('plan-live error:', error.message);
+        res.status(500).json({ error: 'Could not update your live listings.' });
+    }
+});
+
 router.put('/:id', authenticateToken, async (req, res) => {
     const { id } = req.params;
     const providerId = req.user.id;
@@ -360,6 +386,21 @@ router.put('/:id', authenticateToken, async (req, res) => {
         let pendingReview = false;
         if (updateData.status === 'active' && existingService.status === 'hidden' && existingService.hidden_reason === 'suspended') {
             return res.status(403).json({ error: 'Your account is suspended. Contact support.', code: 'provider_suspended' });
+        }
+        // Plans: going live must fit the plan (only once paid plans are on).
+        if (updateData.status === 'active' && existingService.status !== 'active') {
+            const settings = await getSettings();
+            if (settings.paid_plans_enabled) {
+                const { data: profile } = await supabaseAdmin.from('profiles')
+                    .select('subscription_tier, subscription_expiry, trial_end_date').eq('id', providerId).maybeSingle();
+                const { limit } = resolveServicePlan(profile, settings);
+                const { count: live } = await supabaseAdmin.from('services')
+                    .select('id', { count: 'exact', head: true }).eq('provider_id', providerId).eq('status', 'active');
+                if (limit !== Infinity && (live || 0) >= limit) {
+                    return res.status(403).json({ error: 'Plan limit reached', code: 'plan_limit', limit, used: live || 0 });
+                }
+            }
+            if (existingService.hidden_reason === PLAN_HIDDEN) updateData.hidden_reason = null;
         }
         const { listing_approval_required: needsApproval } = await getSettings();
         if (needsApproval) {

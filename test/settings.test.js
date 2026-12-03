@@ -47,7 +47,7 @@ test('defaults carry every number from the brief', () => {
   assert.equal(v.payout_delay_business_days, 1);
   assert.equal(v.preauth_validity_days, 30);
   assert.equal(v.preauth_alert_day, 27);
-  assert.equal(v.provider_commission_percent, 0);
+  assert.equal(v.provider_commission_percent, 3); // 3% for a Helper's first 90 days (decided 3 Dec 2026)
   assert.equal(v.certificate_max_age_months, 3);
   assert.equal(v.certificate_renewal_months, 12);
   assert.equal(v.minimum_age, 18);

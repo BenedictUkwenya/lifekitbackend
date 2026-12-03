@@ -11,6 +11,7 @@
 //   GET /cron/check-user-inactivity  — "we miss you" email for all inactive users
 
 const express = require('express');
+const { enforceAllPlans } = require('../services/planEnforcement');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { t, getUserLang } = require('../utils/translate');
@@ -118,6 +119,14 @@ router.get('/check-trials', async (req, res) => {
           results.skipped++;
         }
       }
+    }
+
+    // Trials and paid periods end here: park listings / groups over the
+    // plan (saved but hidden). No-op while paid plans are switched off.
+    try {
+      results.plans = await enforceAllPlans();
+    } catch (e) {
+      console.error('[CRON] plan enforcement failed:', e.message);
     }
 
     console.log('[CRON] check-trials completed:', results);

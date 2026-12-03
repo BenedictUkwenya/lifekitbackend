@@ -33,6 +33,7 @@ const waitlistRoutes = require('./src/routes/waitlistRoutes');
 const publicRoutes = require('./src/routes/publicRoutes');
 const paymentDetailsRoutes = require('./src/routes/paymentDetailsRoutes');
 const settingsRoutes = require('./src/routes/settingsRoutes');
+const planRoutes = require('./src/routes/planRoutes');
 // ...
 
 
@@ -103,6 +104,7 @@ app.use('/waitlist', waitlistRoutes);
 app.use('/public', publicRoutes); // crawlable services directory (proxied by the website)
 app.use('/payment-details', paymentDetailsRoutes); // how providers accept direct payment
 app.use('/settings', settingsRoutes); // business numbers, changeable without a release
+app.use('/plans', planRoutes); // public plan catalog (app + website)
 
 
 // --- SERVER STARTUP (Modified for Vercel) ---

@@ -4,43 +4,36 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateAdmin = require('../middleware/adminMiddleware');
 const authenticateToken = require('../middleware/authMiddleware'); // Ensure this is imported
 
-const COMMUNITY_LIMITS_BY_TIER = {
-  free: 1,
-  plus: 3,
-  pro: 5,
-  business: Infinity
-};
+const { getSettings } = require('../config/settings');
+const { groupCreateLimit, newcomerTier, PLAN_HIDDEN } = require('../config/plans');
+const { enforceGroups } = require('../services/planEnforcement');
 
-const normalizeTier = (tier) => {
-  if (!tier || typeof tier !== 'string') return 'free';
-  return tier.toLowerCase();
-};
-
+/**
+ * Group creation limit (plans brief): joining is unlimited on every plan;
+ * LifeKit Free may create settings.free_groups_created groups, Plus unlimited.
+ */
 const getCommunityLimitContext = async (userId) => {
   const { data: profile, error: profileError } = await supabaseAdmin
     .from('profiles')
-    .select('subscription_tier, trial_end_date')
+    .select('subscription_tier, subscription_expiry, trial_end_date')
     .eq('id', userId)
     .maybeSingle();
 
   if (profileError) throw profileError;
 
-  // During an active trial users get pro-level community access (5 communities)
-  const isTrialActive = profile?.trial_end_date && new Date(profile.trial_end_date) > new Date();
-  const subscriptionTier = isTrialActive ? 'pro' : normalizeTier(profile?.subscription_tier);
-  const communityLimit = COMMUNITY_LIMITS_BY_TIER[subscriptionTier] ?? COMMUNITY_LIMITS_BY_TIER.free;
+  const communityLimit = groupCreateLimit(profile, await getSettings());
 
   const { count: currentCommunityCount, error: countError } = await supabaseAdmin
-    .from('group_members')
+    .from('groups')
     .select('id', { count: 'exact', head: true })
-    .eq('user_id', userId);
+    .eq('creator_id', userId);
 
   if (countError) throw countError;
 
   return {
     communityLimit,
     currentCommunityCount: currentCommunityCount || 0,
-    subscriptionTier,
+    subscriptionTier: newcomerTier(profile),
   };
 };
 
@@ -675,13 +668,38 @@ router.get('/groups', async (req, res) => {
 
     if (error) throw error;
 
-    const formattedGroups = data.map(g => ({
+    // Groups parked by a plan downgrade stay saved but leave discovery.
+    const formattedGroups = data.filter(g => !g.hidden_reason).map(g => ({
       ...g,
       members_count: g.members_count[0]?.count || 0,
       creator_tier: (g.creator?.subscription_tier || 'free').toLowerCase(),
     }));
 
     res.json(formattedGroups);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * PUT /groups/plan-live  { keep: [groupId, ...] }
+ * After a downgrade the creator chooses which of their groups stay live
+ * (up to the plan's limit); the rest stay saved but hidden.
+ */
+router.put('/groups/plan-live', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const keep = Array.isArray(req.body?.keep) ? req.body.keep.map(String) : null;
+  if (!keep) return res.status(400).json({ error: 'keep must be a list of group ids.', code: 'invalid_keep' });
+  try {
+    const settings = await getSettings();
+    if (!settings.paid_plans_enabled) {
+      return res.status(409).json({ error: 'Plans are not active yet.', code: 'paid_plans_off' });
+    }
+    const { communityLimit } = await getCommunityLimitContext(userId);
+    if (communityLimit !== Infinity && keep.length > communityLimit) {
+      return res.status(403).json({ error: 'Plan limit reached', code: 'PLAN_LIMIT_REACHED', limit: communityLimit });
+    }
+    res.json(await enforceGroups(userId, { settings, keepIds: keep }));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -779,21 +797,12 @@ router.post('/groups/:id/join', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Already a member" });
     }
 
-    const {
-      communityLimit,
-      currentCommunityCount,
-      subscriptionTier,
-    } = await getCommunityLimitContext(userId);
-
-    if (communityLimit !== Infinity && currentCommunityCount >= communityLimit) {
-      return res.status(403).json({
-        error: 'Plan limit reached',
-        code: 'PLAN_LIMIT_REACHED',
-        current_tier: subscriptionTier,
-        limit: communityLimit,
-      });
+    // Joining is unlimited on every plan, but a group parked by its
+    // creator's downgrade takes no new members until it is live again.
+    const { data: target } = await supabaseAdmin.from('groups').select('*').eq('id', groupId).maybeSingle();
+    if (target?.hidden_reason === PLAN_HIDDEN) {
+      return res.status(403).json({ error: 'This group is paused right now.', code: 'group_paused' });
     }
-
     const { error } = await supabaseAdmin
       .from('group_members')
       .insert({ group_id: groupId, user_id: userId });

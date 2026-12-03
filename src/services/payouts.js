@@ -12,6 +12,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getSettings } = require('../config/settings');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 const { notifyUser } = require('./notificationService');
+const { commissionPercentFor } = require('../config/plans');
 const {
   payoutLine, round2, tbilisiDayStart, tbilisiDate, isBusinessDay, certificateState,
 } = require('./compliance');
@@ -43,9 +44,18 @@ async function buildDailyPayouts(now = new Date(), { force = false } = {}) {
   });
   if (!due.length) return { payout_date: payoutDate, payouts: 0, total: 0 };
 
+  // Commission: the launch rate for each Helper's first N days, then the
+  // after-launch rate (config/plans.js commissionPercentFor).
+  const dueProviderIds = [...new Set(due.map((b) => b.provider_id))];
+  const { data: commissionProfiles } = await supabaseAdmin.from('profiles')
+    .select('id, created_at, provider_submitted_at, provider_reviewed_at').in('id', dueProviderIds);
+  const commissionProfileOf = new Map((commissionProfiles || []).map((p) => [p.id, p]));
+
   const byProvider = new Map();
   for (const b of due) {
-    const line = payoutLine(b, settings.provider_commission_percent);
+    const at = b.status === BOOKING_STATUS.LATE_CANCELLED ? b.cancelled_at : b.completed_at;
+    const percent = commissionPercentFor(commissionProfileOf.get(b.provider_id), at, settings);
+    const line = payoutLine(b, percent);
     const agg = byProvider.get(b.provider_id) || { amount: 0, commission: 0, booking_ids: [] };
     agg.amount = round2(agg.amount + line.amount);
     agg.commission = round2(agg.commission + line.commission);

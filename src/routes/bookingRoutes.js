@@ -246,11 +246,11 @@ router.post('/', authenticateToken, async (req, res) => {
 
     // The customer pays the service price plus the platform fee. Both are
     // computed here from settings; the client's arithmetic is only a preview.
-    const quote = await priceBooking(price);
-    chargeAmount = quote.total_amount;
-
     // Clients pay providers directly unless in-app payments are switched on
     // (see config/payments.js). Free bookings (swaps) never touch a wallet.
+    // Paying in the app adds the bank's card commission (customer pays it).
+    const quote = await priceBooking(price, { inApp: IN_APP_PAYMENTS && Number(price) > 0 });
+    chargeAmount = quote.total_amount;
     const payInApp = IN_APP_PAYMENTS && quote.total_amount > 0;
 
     if (payInApp) {
@@ -304,6 +304,9 @@ router.post('/', authenticateToken, async (req, res) => {
         service_price: quote.service_price,
         service_fee: quote.service_fee,
         total_amount: quote.total_amount,
+        // Only sent when non-zero, so bookings keep working before the
+        // bank_fee column migration (20261203_plans_and_fees.sql) is applied.
+        ...(quote.bank_fee > 0 ? { bank_fee: quote.bank_fee } : {}),
         currency: quote.currency,
         service_type,
         comments,
