@@ -48,18 +48,22 @@ function localiseService(svc, lang) {
 }
 
 const SERVICE_LIMITS_BY_TIER = {
-    free: 0,   // Free plan: cannot post services
+    free: 1,   // fallback only: the live value is the free_plan_services setting
     plus: 1,
     pro: 3,
     business: Infinity
 };
 
-/** The plan rules that apply to a provider right now (trial counts as Pro). */
-function resolveServicePlan(profile) {
+/**
+ * The plan rules that apply to a provider right now (trial counts as Pro).
+ * freeLimit comes from the free_plan_services setting.
+ */
+function resolveServicePlan(profile, freeLimit = SERVICE_LIMITS_BY_TIER.free) {
+    const limits = { ...SERVICE_LIMITS_BY_TIER, free: freeLimit };
     const tier = normalizeTier(profile?.subscription_tier);
     const isTrial = !!(profile?.trial_end_date && new Date(profile.trial_end_date) > new Date());
-    const effectiveTier = isTrial && (SERVICE_LIMITS_BY_TIER[tier] ?? 0) < SERVICE_LIMITS_BY_TIER.pro ? 'pro' : tier;
-    return { tier: effectiveTier, isTrial, limit: SERVICE_LIMITS_BY_TIER[effectiveTier] ?? SERVICE_LIMITS_BY_TIER.free };
+    const effectiveTier = isTrial && (limits[tier] ?? 0) < limits.pro ? 'pro' : tier;
+    return { tier: effectiveTier, isTrial, limit: limits[effectiveTier] ?? limits.free };
 }
 
 const normalizeTier = (tier) => {
@@ -105,7 +109,7 @@ router.get('/my-services', authenticateToken, async (req, res) => {
             .select('subscription_tier, trial_end_date')
             .eq('id', providerId)
             .maybeSingle();
-        const plan = resolveServicePlan(planProfile);
+        const plan = resolveServicePlan(planProfile, (await getSettings()).free_plan_services);
 
         res.status(200).json({
             message: 'Your services fetched successfully!',
@@ -182,7 +186,7 @@ router.post('/', authenticateToken, async (req, res) => {
         if (existingServicesError) throw existingServicesError;
 
         const currentServicesCount = existingServicesCount || 0;
-        const { limit: serviceLimit } = resolveServicePlan(profile);
+        const { limit: serviceLimit } = resolveServicePlan(profile, (await getSettings()).free_plan_services);
         if (serviceLimit !== Infinity && (currentServicesCount + servicesToCreateCount) > serviceLimit) {
             return res.status(403).json({ error: 'Plan limit reached', limit: serviceLimit, used: currentServicesCount });
         }
@@ -691,3 +695,4 @@ router.post('/request-category', authenticateToken, async (req, res) => {
 
 
 module.exports = router;
+module.exports.resolveServicePlan = resolveServicePlan;
