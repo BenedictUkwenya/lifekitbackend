@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware'); 
+const { helperTier } = require('../config/plans');
 
 // ── i18n helpers ──────────────────────────────────────────────────────────────
 function getLang(req) {
@@ -146,7 +147,7 @@ router.get('/explore', async (req, res) => {
     ] = await Promise.all([
       supabase
         .from('profiles')
-        .select('id, full_name, profile_picture_url, subscription_tier, nationality')
+        .select('id, full_name, profile_picture_url, subscription_tier, subscription_expiry, nationality')
         .in('subscription_tier', ['business', 'pro']),
       supabase
         .from('service_categories')
@@ -166,7 +167,20 @@ router.get('/explore', async (req, res) => {
     if (categoriesResult.error) throw categoriesResult.error;
     if (servicesResult.error) throw servicesResult.error;
 
-    const featuredProviders = featuredProvidersResult.data || [];
+    // Featured = Helper Pro whose plan hasn't lapsed and who has a live
+    // listing (a featured profile with "No services yet" was a dead end).
+    const proIds = (featuredProvidersResult.data || [])
+      .filter((p) => helperTier(p) === 'pro')
+      .map((p) => p.id);
+    let liveIds = new Set();
+    if (proIds.length) {
+      const { data: live } = await supabase
+        .from('services').select('provider_id').eq('status', 'active').in('provider_id', proIds);
+      liveIds = new Set((live || []).map((r) => r.provider_id));
+    }
+    const featuredProviders = (featuredProvidersResult.data || [])
+      .filter((p) => liveIds.has(p.id))
+      .map(({ subscription_expiry, ...p }) => p);
     // Explore is a client screen: only categories that have services.
     const nonEmpty = await categoryIdsWithServices();
     const categories = (categoriesResult.data || []).filter(c => nonEmpty.has(c.id)).map(c => localiseCategory(c, lang));
