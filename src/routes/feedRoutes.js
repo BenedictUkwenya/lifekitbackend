@@ -705,6 +705,35 @@ router.put('/groups/plan-live', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * GET /groups/:id/invite — public preview for an invite link
+ * (www.lifekithub.com/g/:id). Only what a stranger may see: name, picture,
+ * member count; private groups hide their description.
+ */
+router.get('/groups/:id/invite', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ error: 'Group not found.', code: 'not_found' });
+  try {
+    const { data: g, error } = await supabaseAdmin.from('groups')
+      .select('id, name, description, image_url, is_private, hidden_reason').eq('id', id).maybeSingle();
+    if (error) throw error;
+    if (!g || g.hidden_reason) return res.status(404).json({ error: 'Group not found.', code: 'not_found' });
+    const { count } = await supabaseAdmin.from('group_members')
+      .select('id', { count: 'exact', head: true }).eq('group_id', id);
+    res.set('Cache-Control', 'public, max-age=300');
+    res.json({
+      id: g.id,
+      name: g.name,
+      description: g.is_private ? null : g.description,
+      image_url: g.image_url,
+      is_private: !!g.is_private,
+      member_count: count || 0,
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Could not load the group.' });
+  }
+});
+
 // GET /groups/:id (Include membership status)
 router.get('/groups/:id', authenticateToken, async (req, res) => {
   const groupId = req.params.id;
