@@ -1126,7 +1126,13 @@ router.get('/:id', authenticateToken, async (req, res) => {
     // `profiles` is the OTHER person, matching /bookings/client and
     // /bookings/provider (the app shows it as "who you're dealing with").
     const { provider, client, ...rest } = booking;
-    return res.json({ booking: { ...rest, profiles: userId === booking.client_id ? provider : client } });
+    // Lets the app hide "Rate" once this user has reviewed (it showed again
+    // on every visit and the submit failed with "already reviewed").
+    const { data: myReview } = await supabaseAdmin
+      .from('reviews').select('id').eq('booking_id', id).eq('reviewer_id', userId).maybeSingle();
+    return res.json({
+      booking: { ...rest, i_reviewed: !!myReview, profiles: userId === booking.client_id ? provider : client },
+    });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch booking.' });
   }
