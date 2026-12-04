@@ -12,13 +12,13 @@
 // paid plans on.
 const { supabaseAdmin } = require('../config/supabase');
 const { getSettings } = require('../config/settings');
-const { listingLimit, groupCreateLimit, PLAN_HIDDEN, planVisibility } = require('../config/plans');
+const { listingLimit, groupCreateLimit, PLAN_HIDDEN, planVisibility, withNewcomerPlan } = require('../config/plans');
 
 const PROFILE_COLS = 'id, subscription_tier, subscription_expiry, trial_end_date';
 
 async function loadProfile(userId) {
   const { data } = await supabaseAdmin.from('profiles').select(PROFILE_COLS).eq('id', userId).maybeSingle();
-  return data || { id: userId };
+  return withNewcomerPlan(supabaseAdmin, data || { id: userId }, userId);
 }
 
 /** Hide / restore one Helper's listings to fit their plan. */

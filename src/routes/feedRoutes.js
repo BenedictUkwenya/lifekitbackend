@@ -5,7 +5,7 @@ const authenticateAdmin = require('../middleware/adminMiddleware');
 const authenticateToken = require('../middleware/authMiddleware'); // Ensure this is imported
 
 const { getSettings } = require('../config/settings');
-const { groupCreateLimit, newcomerTier, PLAN_HIDDEN } = require('../config/plans');
+const { groupCreateLimit, newcomerTier, PLAN_HIDDEN, withNewcomerPlan } = require('../config/plans');
 const { enforceGroups } = require('../services/planEnforcement');
 
 /**
@@ -21,7 +21,7 @@ const getCommunityLimitContext = async (userId) => {
 
   if (profileError) throw profileError;
 
-  const communityLimit = groupCreateLimit(profile, await getSettings());
+  const communityLimit = groupCreateLimit(await withNewcomerPlan(supabaseAdmin, profile, userId), await getSettings());
 
   const { count: currentCommunityCount, error: countError } = await supabaseAdmin
     .from('groups')

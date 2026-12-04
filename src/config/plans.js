@@ -27,9 +27,22 @@ function isTrialActive(profile, now = new Date()) {
   return !!(profile?.trial_end_date && new Date(profile.trial_end_date) > now);
 }
 
-/** Newcomer side: Helper Pro includes LifeKit Plus. */
+/** Newcomer side: LifeKit Plus bought on its own (newcomer_tier), or
+ *  included in Helper Pro. */
 function newcomerTier(profile, now = new Date()) {
-  return helperTier(profile, now) === 'pro' ? 'plus' : 'free';
+  if (helperTier(profile, now) === 'pro') return 'plus';
+  const own = typeof profile?.newcomer_tier === 'string' ? profile.newcomer_tier.toLowerCase() : null;
+  const live = !profile?.newcomer_expiry || new Date(profile.newcomer_expiry) > now;
+  return own === 'plus' && live ? 'plus' : 'free';
+}
+
+/** Adds newcomer_tier/newcomer_expiry to [profile] when the columns exist
+ *  (migrations/20261205_store_billing.sql); harmless before that. */
+async function withNewcomerPlan(client, profile, userId) {
+  if (!profile || !userId) return profile;
+  const { data, error } = await client.from('profiles')
+    .select('newcomer_tier, newcomer_expiry').eq('id', userId).maybeSingle();
+  return error || !data ? profile : { ...profile, ...data };
 }
 
 /** Listing limit for a Helper right now. The launch trial counts as Helper Plus. */
@@ -111,6 +124,8 @@ function planCatalog(settings) {
   });
   return {
     paid_plans_enabled: settings.paid_plans_enabled === true,
+    // Store product ids per plan (App Store / Google Play).
+    store_products: require('./storeProducts').productIdsBySide(),
     currency: settings.currency || 'GEL',
     yearly_months: settings.plan_yearly_months,
     service_fee_percent: settings.service_fee_percent,
@@ -151,6 +166,7 @@ function planCatalog(settings) {
 }
 
 module.exports = {
+  withNewcomerPlan,
   helperTier,
   newcomerTier,
   isTrialActive,

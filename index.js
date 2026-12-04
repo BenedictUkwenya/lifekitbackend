@@ -93,6 +93,8 @@ app.use('/admin', adminRoutes); // <--- Ensure Admin routes are registered
 app.use('/support', supportRoutes);
 app.use('/events', eventRoutes);
 app.use('/feeds', feedRoutes);
+// Plans bought through Apple / Google.
+app.use('/store', require('./src/routes/storeRoutes'));
 app.use('/chats', chatRoutes); 
 app.use('/reviews', reviewRoutes);
 app.use('/upgrades', upgradeRoutes);
