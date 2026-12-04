@@ -7,6 +7,46 @@ const authenticateToken  = require('../middleware/authMiddleware');
 const { requireInAppPayments } = require('../config/payments');
 const { getSetting } = require('../config/settings');
 
+/** Today's date in Tbilisi as YYYY-MM-DD (events are stored as local dates). */
+function tbilisiToday(now = new Date()) {
+  return now.toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });
+}
+
+/**
+ * Admin event fields, whitelisted and checked. Returns { value } or { error }.
+ * ticket_url: where people buy tickets while LifeKit can't sell them
+ * (e.g. tkt.ge, biletebi.ge); http(s) only.
+ */
+function cleanEventInput(body = {}, { partial = false } = {}) {
+  const out = {};
+  const str = (v) => (v == null ? null : String(v).trim() || null);
+  for (const k of ['title', 'description', 'image_url', 'location', 'address', 'category']) {
+    if (k in body) out[k] = str(body[k]);
+  }
+  if ('event_date' in body) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.event_date || ''))) return { error: 'event_date must be YYYY-MM-DD.' };
+    out.event_date = body.event_date;
+  }
+  if ('event_time' in body) out.event_time = str(body.event_time);
+  if ('price' in body) {
+    const p = Number(body.price);
+    if (!Number.isFinite(p) || p < 0) return { error: 'Price must be 0 or more.' };
+    out.price = Math.round(p * 100) / 100;
+  }
+  if ('ticket_url' in body) {
+    const u = str(body.ticket_url);
+    if (u && !/^https?:\/\/[^\s/]+\.[^\s]+/i.test(u)) return { error: 'Ticket link must start with https://' };
+    out.ticket_url = u;
+  }
+  if ('is_featured' in body) out.is_featured = body.is_featured === true;
+  if (!partial) {
+    if (!out.title) return { error: 'Title is required.' };
+    if (!out.event_date) return { error: 'Date is required.' };
+    if (out.price == null) out.price = 0;
+  }
+  return { value: out };
+}
+
 // =============================================================================
 // PUBLIC / USER ROUTES
 // =============================================================================
@@ -24,6 +64,8 @@ router.get('/events', async (req, res) => {
       .from('events')
       .select('*')
       .eq('is_active', true)
+      // Past events stay in the table for records but never reach the app.
+      .gte('event_date', tbilisiToday())
       .order('event_date', { ascending: true });
 
     if (category && category !== 'All') {
@@ -50,6 +92,7 @@ router.get('/events/featured', async (req, res) => {
       .select('*')
       .eq('is_active', true)
       .eq('is_featured', true)
+      .gte('event_date', tbilisiToday())
       .order('event_date', { ascending: true })
       .limit(6);
 
@@ -95,13 +138,14 @@ router.get('/', authenticateAdmin, async (req, res) => {
 
     if (error) throw error;
 
-    const now = new Date();
+    const today = tbilisiToday();
     const eventsWithStatus = data.map(event => {
       const eventDateTime = new Date(`${event.event_date}T${event.event_time || '00:00:00'}`);
-      const isTimeValid = eventDateTime > now;
+      const isPast = String(event.event_date) < today;
       return {
         ...event,
-        status: (event.is_active && isTimeValid) ? 'Active' : 'Inactive',
+        is_past: isPast,
+        status: (event.is_active && !isPast) ? 'Active' : 'Inactive',
         raw_datetime: eventDateTime
       };
     });
@@ -116,30 +160,32 @@ router.get('/', authenticateAdmin, async (req, res) => {
  * POST /admin/events  — now accepts: category, is_featured
  */
 router.post('/', authenticateAdmin, async (req, res) => {
-  const {
-    title, description, image_url,
-    event_date, event_time, price,
-    location, address,
-    category,        // NEW: 'Theatre' | 'Sport' | 'Festival' | 'Tourism' | 'Music' | 'Food'
-    is_featured      // NEW: true = show in hero carousel
-  } = req.body;
-
+  const { value, error: bad } = cleanEventInput(req.body);
+  if (bad) return res.status(400).json({ error: bad, code: 'invalid_event' });
   try {
     const { data, error } = await supabaseAdmin
       .from('events')
-      .insert({
-        title, description, image_url,
-        event_date, event_time, price,
-        location, address,
-        category:    category    ?? null,
-        is_featured: is_featured ?? false,
-        is_active:   true
-      })
+      .insert({ ...value, is_featured: value.is_featured ?? false, is_active: true })
       .select()
       .single();
-
     if (error) throw error;
     res.status(201).json(data);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/** PUT /:id — admin edits an event (only the fields sent). */
+router.put('/:id', authenticateAdmin, async (req, res) => {
+  const { value, error: bad } = cleanEventInput(req.body, { partial: true });
+  if (bad) return res.status(400).json({ error: bad, code: 'invalid_event' });
+  if (!Object.keys(value).length) return res.status(400).json({ error: 'Nothing to update.' });
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('events').update(value).eq('id', req.params.id).select().maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'Event not found.' });
+    res.json(data);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -258,3 +304,5 @@ router.post('/buy-ticket', authenticateToken, requireInAppPayments, async (req, 
 });
 
 module.exports = router;
+module.exports.cleanEventInput = cleanEventInput;
+module.exports.tbilisiToday = tbilisiToday;
