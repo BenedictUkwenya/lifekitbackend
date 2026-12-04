@@ -33,6 +33,8 @@ const router = express.Router();
 router.use(authenticateToken);
 
 const DOCS_BUCKET = 'provider_docs';
+// Georgian is shown when the app asks for it; English is always what is signed.
+const agreementLang = (req) => (/^ka(?![a-z])/i.test(String(req.headers['accept-language'] || '')) ? 'ka' : 'en');
 const URL_TTL_SECONDS = 300;
 const DOC_KINDS = ['skill_proof', 'criminal_record', 'payout_proof'];
 const ALLOWED_MIME = /^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/;
@@ -207,7 +209,7 @@ router.get('/agreement', async (req, res) => {
       .select('version, signed_at, full_name').eq('user_id', req.user.id)
       .order('version', { ascending: false }).limit(1).maybeSingle();
     res.json({
-      agreement: getAgreement(current),
+      agreement: getAgreement(current, agreementLang(req)),
       current_version: current,
       signed: signed || null,
       needs_signing: !signed || Number(signed.version) < Number(current),

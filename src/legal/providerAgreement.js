@@ -287,7 +287,14 @@ const VERSIONS = {
   },
 };
 
-function getAgreement(version) {
+// Display translations (draft, not lawyer-checked). The English text is what
+// providers sign and what the signed PDF holds; a translation is only shown
+// when it has exactly one text per English block.
+const TRANSLATIONS = {
+  3: { ka: require('./providerAgreement.v3.ka.json') },
+};
+
+function englishAgreement(version) {
   const v = VERSIONS[Number(version)];
   if (v) return v;
   // A version raised in settings without text here: fall back to the latest text.
@@ -295,4 +302,26 @@ function getAgreement(version) {
   return { ...VERSIONS[latest], version: Number(version) || latest };
 }
 
-module.exports = { getAgreement, VERSIONS };
+/** The agreement to show; [lang] 'ka' adds the Georgian text when it exists. */
+function getAgreement(version, lang = 'en') {
+  const en = englishAgreement(version);
+  const base = VERSIONS[Number(version)] ? Number(version) : Math.max(...Object.keys(VERSIONS).map(Number));
+  const tr = lang !== 'en' && TRANSLATIONS[base] && TRANSLATIONS[base][lang];
+  if (!tr || !Array.isArray(tr.blocks) || tr.blocks.length !== en.blocks.length) {
+    return { ...en, language: 'en', binding_language: 'en' };
+  }
+  return {
+    ...en,
+    title: tr.title,
+    subtitle: tr.subtitle,
+    language: lang,
+    binding_language: 'en',
+    notice: tr.notice,
+    blocks: [
+      { type: 'note', text: tr.notice },
+      ...en.blocks.map((b, i) => ({ ...b, text: tr.blocks[i] })),
+    ],
+  };
+}
+
+module.exports = { getAgreement, VERSIONS, TRANSLATIONS };
