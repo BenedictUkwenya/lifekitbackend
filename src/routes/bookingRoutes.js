@@ -23,13 +23,8 @@ const {
 const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
 const { getAccountChecks } = require('../services/accountChecks');
 
-/** Dispute photos must be ones this user uploaded through /storage/upload/disputes. */
-function cleanDisputePhotos(photos, userId) {
-  if (!Array.isArray(photos)) return [];
-  return photos
-    .filter((u) => typeof u === 'string' && u.includes(`/disputes/${userId}/`))
-    .slice(0, 6);
-}
+// Dispute photos: private bucket, stored as paths, signed when read.
+const { cleanDisputePhotos, withSignedPhotos } = require('../services/disputePhotos');
 
 /** Turn rule/payment errors into the API's error shape. */
 function sendRuleError(res, err) {
@@ -443,7 +438,7 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
       referenceId: id,
     });
 
-    res.status(201).json({ message: 'Dispute opened.', dispute });
+    res.status(201).json({ message: 'Dispute opened.', dispute: await withSignedPhotos(dispute) });
   } catch (error) {
     console.error('Dispute error:', error.message);
     res.status(500).json({ error: 'Internal server error.' });
@@ -468,7 +463,7 @@ router.get('/:id/dispute', authenticateToken, async (req, res) => {
     const settings = await getSettings();
     const window = disputeWindow(booking, new Date(), settings);
     res.json({
-      dispute: dispute || null,
+      dispute: dispute ? await withSignedPhotos(dispute) : null,
       can_open: booking.client_id === userId && window.open,
       window_closes_at: window.closesAt,
       can_respond: booking.provider_id === userId && dispute?.status === 'open' && !dispute?.provider_response,
@@ -516,7 +511,7 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
       type: 'booking_dispute',
       referenceId: id,
     });
-    res.json({ message: 'Reply saved.', dispute: updated });
+    res.json({ message: 'Reply saved.', dispute: await withSignedPhotos(updated) });
   } catch (error) {
     console.error('Dispute response error:', error.message);
     res.status(500).json({ error: 'Internal server error.' });

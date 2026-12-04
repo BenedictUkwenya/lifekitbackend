@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 // CRITICAL: Import supabaseAdmin to bypass RLS for Admin views
 const { supabaseAdmin } = require('../config/supabase'); 
+const { withSignedPhotos } = require('../services/disputePhotos');
 const authenticateAdmin = require('../middleware/adminMiddleware');
 const chatRoutes = require('./chatRoutes');
 const { heldInApp } = require('../config/payments');
@@ -713,6 +714,11 @@ router.get('/disputes', async (req, res) => {
     // Latest record per booking wins.
     const disputeByBookingId = {};
     (disputeRecords || []).forEach(d => { disputeByBookingId[d.booking_id] = d; });
+
+    // Private photos are signed per request (links last an hour).
+    await Promise.all(Object.keys(disputeByBookingId).map(async (k) => {
+      disputeByBookingId[k] = await withSignedPhotos(disputeByBookingId[k]);
+    }));
 
     const settings = await getSettings();
     const now = new Date();

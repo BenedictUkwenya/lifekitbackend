@@ -26,6 +26,8 @@ const upload = multer({
 });
 
 const BUCKET_NAME = 'lifekit_images';
+const { PRIVATE_BUCKET, VIEW_TTL_SECONDS } = require('../services/disputePhotos');
+const PRIVATE_FOLDERS = new Set(['disputes']);
 
 router.post('/upload/:folder', authenticateToken, upload.single('file'), async (req, res) => {
   const { folder } = req.params;
@@ -54,11 +56,14 @@ router.post('/upload/:folder', authenticateToken, upload.single('file'), async (
     }
   }
   const filePath = `${folder}/${userId}/${timestamp}_${baseName}`;
+  // Dispute evidence is private: provider_docs bucket, signed link back.
+  const isPrivate = PRIVATE_FOLDERS.has(folder);
+  const bucket = isPrivate ? PRIVATE_BUCKET : BUCKET_NAME;
 
   try {
     // CHANGE 2: Use supabaseAdmin instead of supabase
     const { data: uploadData, error: uploadError } = await supabaseAdmin.storage
-      .from(BUCKET_NAME)
+      .from(bucket)
       .upload(filePath, body, {
         contentType,
         // Paths are unique per upload, so the file never changes: let phones
@@ -72,7 +77,11 @@ router.post('/upload/:folder', authenticateToken, upload.single('file'), async (
       return res.status(500).json({ error: uploadError.message });
     }
     
-    // CHANGE 3: Use supabaseAdmin to get URL
+    if (isPrivate) {
+      const { data: signed } = await supabaseAdmin.storage.from(bucket).createSignedUrl(filePath, VIEW_TTL_SECONDS);
+      return res.status(200).json({ message: 'File uploaded successfully!', url: signed?.signedUrl || filePath, path: filePath });
+    }
+
     const { data: publicURLData } = supabaseAdmin.storage
       .from(BUCKET_NAME)
       .getPublicUrl(filePath);
