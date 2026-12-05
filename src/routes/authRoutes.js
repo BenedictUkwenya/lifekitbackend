@@ -167,9 +167,11 @@ router.post('/signup', emailLimiter, async (req, res) => {
               is_service_provider: isEarlyAdopterProvider ? true : false,
               subscription_tier: isEarlyAdopterProvider ? 'pro' : 'free',
               is_founding_member: true,
-              ...(isEarlyAdopterProvider && {
-                  subscription_expiry: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-              }),
+              // Early-adopter Pro is a given plan (granted_*), so store events never lower it.
+              ...(isEarlyAdopterProvider && (() => {
+                  const until = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+                  return { subscription_expiry: until, granted_tier: 'pro', granted_expiry: until };
+              })()),
               ...(trialEndDate && {
                   trial_end_date: trialEndDate,
               }),

@@ -3,6 +3,7 @@ const router = express.Router();
 // CRITICAL: Import supabaseAdmin to bypass RLS for Admin views
 const { supabaseAdmin } = require('../config/supabase'); 
 const { withSignedPhotos } = require('../services/disputePhotos');
+const { recomputePlan } = require('../services/planGrants');
 const authenticateAdmin = require('../middleware/adminMiddleware');
 const chatRoutes = require('./chatRoutes');
 const { heldInApp } = require('../config/payments');
@@ -568,6 +569,42 @@ router.get('/users/all', async (req, res) => {
     res.json(data);
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// PUT /admin/users/:id/plan — give (or take back) a plan by hand.
+// Body: { side: 'helper'|'newcomer', tier: 'free'|'plus'|'pro', expires_at: ISO date or null (no end) }
+// Stored as a grant, apart from store purchases: the user gets whichever is higher.
+const GRANT_TIERS = { helper: ['free', 'plus', 'pro'], newcomer: ['free', 'plus'] };
+router.put('/users/:id/plan', async (req, res) => {
+  const { id } = req.params;
+  const side = String(req.body?.side || '');
+  const tier = String(req.body?.tier || '').toLowerCase();
+  const rawExpiry = req.body?.expires_at;
+  if (!GRANT_TIERS[side] || !GRANT_TIERS[side].includes(tier)) {
+    return res.status(400).json({ error: 'Choose a valid plan.', code: 'invalid_plan' });
+  }
+  let expiresAt = null;
+  if (tier !== 'free' && rawExpiry) {
+    const d = new Date(rawExpiry);
+    if (Number.isNaN(d.getTime()) || d <= new Date()) {
+      return res.status(400).json({ error: 'The end date must be in the future.', code: 'invalid_expiry' });
+    }
+    expiresAt = d.toISOString();
+  }
+  const grant = side === 'helper'
+    ? { granted_tier: tier === 'free' ? null : tier, granted_expiry: expiresAt }
+    : { granted_newcomer_tier: tier === 'free' ? null : tier, granted_newcomer_expiry: expiresAt };
+  try {
+    const { data: updated, error } = await supabaseAdmin.from('profiles')
+      .update(grant).eq('id', id).select('id').maybeSingle();
+    if (error) throw error;
+    if (!updated) return res.status(404).json({ error: 'User not found.' });
+    const result = await recomputePlan(id);
+    res.json({ message: 'Plan updated', grant, plan: result });
+  } catch (error) {
+    console.error('Plan grant error:', error.message);
+    res.status(500).json({ error: 'Could not update the plan.' });
   }
 });
 

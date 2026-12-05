@@ -210,27 +210,13 @@ async function applyEntitlement(userId, platform, ent) {
   }, { onConflict: 'store_ref' });
   if (error) throw error;
 
-  // The profile reflects the best plan still running on each side, so one
-  // lapsed subscription doesn't cancel another that is still paid.
-  const { data: rows } = await supabaseAdmin.from('store_subscriptions')
-    .select('side, tier, status, expires_at').eq('user_id', userId);
-  const best = bestPlans(rows);
+  // The profile holds the best plan still running on each side, counting
+  // plans an admin gave: a store lapse never lowers a given plan.
+  const { recomputePlan } = require('./planGrants');
+  const result = await recomputePlan(userId);
   const side = ent.product.side;
-  const update = side === 'helper'
-    ? best.helper
-      ? { subscription_tier: best.helper.tier, subscription_expiry: best.helper.expires_at }
-      : { subscription_tier: 'free', subscription_expiry: null }
-    : best.newcomer
-      ? { newcomer_tier: best.newcomer.tier, newcomer_expiry: best.newcomer.expires_at }
-      : { newcomer_tier: null, newcomer_expiry: null };
-  await supabaseAdmin.from('profiles').update(update).eq('id', userId);
-
-  // Upgrades bring parked listings/groups back; lapses park the extras.
-  const { enforceListings, enforceGroups } = require('./planEnforcement');
-  await Promise.all([enforceListings(userId), enforceGroups(userId)]).catch((e) =>
-    console.error('[store] enforce', userId, e.message));
-
-  return { side, tier: ent.product.tier, active: ent.active, expires_at: update.subscription_expiry ?? update.newcomer_expiry ?? null };
+  const eff = result.effective[side];
+  return { side, tier: ent.product.tier, active: ent.active, expires_at: eff ? eff.expires_at : null };
 }
 
 module.exports = {
