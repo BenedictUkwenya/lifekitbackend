@@ -147,13 +147,18 @@ const APPLE_HOSTS = ['https://api.storekit.itunes.apple.com', 'https://api.store
 /** Latest state of the subscription that [transactionId] belongs to. */
 async function verifyApple({ transactionId }) {
   const jwt = appleJwt();
-  for (const host of APPLE_HOSTS) {
+  for (const [i, host] of APPLE_HOSTS.entries()) {
     const r = await fetch(`${host}/inApps/v1/subscriptions/${encodeURIComponent(transactionId)}`, {
       headers: { Authorization: `Bearer ${jwt}` },
     });
-    if (r.status === 404) continue; // try sandbox (TestFlight) next
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error('Apple could not find this purchase.'), { status: 400 });
+    if (!r.ok) {
+      // Production answers 404 for TestFlight purchases, and 401 until the
+      // app is live on the App Store: either way, ask the sandbox next.
+      console.error('[store] apple', host, r.status, j.errorCode || '');
+      if (i < APPLE_HOSTS.length - 1) continue;
+      throw Object.assign(new Error('Apple could not find this purchase.'), { status: 400 });
+    }
     const last = (j.data || []).flatMap((g) => g.lastTransactions || []);
     // Newest transaction across the group.
     let best = null;
