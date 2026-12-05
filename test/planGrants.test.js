@@ -40,3 +40,45 @@ test('legacy "business" counts as Pro; newcomer grant gives LifeKit Plus', () =>
   assert.equal(eff.helper.tier, 'pro');
   assert.deepEqual(eff.newcomer, { tier: 'plus', expires_at: null });
 });
+
+test('daily recheck restores only accounts that still hold another plan', async () => {
+  const { supabaseAdmin } = require('../src/config/supabase');
+  const { recheckEndedPlans } = require('../src/services/planGrants');
+  const updates = [];
+  const profiles = {
+    a: { id: 'a', granted_tier: 'pro', granted_expiry: LATER }, // grant still running
+    b: { id: 'b', granted_tier: null, granted_expiry: null }, // store plan still running
+    c: { id: 'c', granted_tier: null, granted_expiry: null }, // nothing left
+  };
+  const store = [{ user_id: 'b', side: 'helper', tier: 'plus', status: 'active', expires_at: LATER }];
+  // Minimal chainable fake: every filter returns the chain; awaiting it gives `result`.
+  const chain = (result) => {
+    const c = {
+      select: () => c, neq: () => c, lte: () => c, not: () => c, in: () => c, eq: () => c,
+      maybeSingle: () => Promise.resolve(result.single || { data: null }),
+      then: (ok, bad) => Promise.resolve(result).then(ok, bad),
+    };
+    return c;
+  };
+  supabaseAdmin.from = (table) => {
+    if (table === 'store_subscriptions') return chain({ data: store });
+    if (table === 'profiles') {
+      return {
+        select: (cols) => {
+          if (cols.startsWith('id,')) return chain({ data: Object.values(profiles) });
+          let id;
+          const c = chain({});
+          c.eq = (_k, v) => { id = v; return c; };
+          c.maybeSingle = () => Promise.resolve({ data: profiles[id] });
+          return c;
+        },
+        update: (u) => ({ eq: (_k, id) => { updates.push({ id, ...u }); return Promise.resolve({ error: null }); } }),
+      };
+    }
+    return chain({ data: [] });
+  };
+  const out = await recheckEndedPlans(NOW);
+  assert.equal(out.checked, 3);
+  assert.equal(out.restored, 2);
+  assert.deepEqual(updates.map((u) => [u.id, u.subscription_tier]).sort(), [['a', 'pro'], ['b', 'plus']]);
+});

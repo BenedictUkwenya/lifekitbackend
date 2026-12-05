@@ -12,6 +12,7 @@
 
 const express = require('express');
 const { enforceAllPlans } = require('../services/planEnforcement');
+const { recheckEndedPlans } = require('../services/planGrants');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { t, getUserLang } = require('../utils/translate');
@@ -119,6 +120,14 @@ router.get('/check-trials', async (req, res) => {
           results.skipped++;
         }
       }
+    }
+
+    // A plan that ended may hide another one still running (a given plan
+    // ending under a store subscription, or the reverse): re-pick the best.
+    try {
+      results.plansRechecked = await recheckEndedPlans();
+    } catch (e) {
+      console.error('[CRON] plan recheck failed:', e.message);
     }
 
     // Trials and paid periods end here: park listings / groups over the

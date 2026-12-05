@@ -70,4 +70,36 @@ async function recomputePlan(userId, now = new Date()) {
   return { ...update, effective: eff };
 }
 
-module.exports = { effectivePlans, recomputePlan, norm };
+/**
+ * Daily: accounts whose shown plan has ended but that still hold another
+ * plan (a grant or a store subscription) get the best remaining one back.
+ * Only those accounts are touched; a plan that simply ended is left to
+ * planEnforcement as before.
+ */
+async function recheckEndedPlans(now = new Date()) {
+  const nowIso = now.toISOString();
+  const [{ data: helperEnded }, { data: plusEnded }] = await Promise.all([
+    supabaseAdmin.from('profiles')
+      .select('id, granted_tier, granted_expiry, granted_newcomer_tier, granted_newcomer_expiry')
+      .neq('subscription_tier', 'free').lte('subscription_expiry', nowIso),
+    supabaseAdmin.from('profiles')
+      .select('id, granted_tier, granted_expiry, granted_newcomer_tier, granted_newcomer_expiry')
+      .not('newcomer_tier', 'is', null).lte('newcomer_expiry', nowIso),
+  ]);
+  const candidates = new Map();
+  for (const p of [...(helperEnded || []), ...(plusEnded || [])]) candidates.set(p.id, p);
+  if (!candidates.size) return { checked: 0, restored: 0 };
+
+  const { data: rows } = await supabaseAdmin.from('store_subscriptions')
+    .select('user_id, side, tier, status, expires_at').in('user_id', [...candidates.keys()]);
+  let restored = 0;
+  for (const [id, profile] of candidates) {
+    const eff = effectivePlans(profile, (rows || []).filter((r) => r.user_id === id), now);
+    if (!eff.helper && !eff.newcomer) continue; // nothing else running
+    await recomputePlan(id, now).then(() => { restored++; })
+      .catch((e) => console.error('[plans] recheck', id, e.message));
+  }
+  return { checked: candidates.size, restored };
+}
+
+module.exports = { effectivePlans, recomputePlan, recheckEndedPlans, norm };
