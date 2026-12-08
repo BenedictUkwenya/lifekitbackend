@@ -105,6 +105,7 @@ app.use('/push', pushRoutes);
 app.use('/waitlist', waitlistRoutes);
 app.use('/public', publicRoutes); // crawlable services directory (proxied by the website)
 app.use('/payment-details', paymentDetailsRoutes); // how providers accept direct payment
+app.use('/payments', require('./src/routes/paymentRoutes')); // Flitt card payments: callback, return page, checkout status
 app.use('/settings', settingsRoutes); // business numbers, changeable without a release
 app.use('/plans', planRoutes); // public plan catalog (app + website)
 

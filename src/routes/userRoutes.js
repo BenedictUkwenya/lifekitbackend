@@ -4,6 +4,7 @@ const router = express.Router();
 // CHANGE 1: Import supabaseAdmin to bypass RLS for updates
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { heldInApp } = require('../config/payments');
+const { captureDueCardBookings } = require('../services/paymentGateway');
 const { describePrefs, CATEGORIES } = require('../config/notificationChannels');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateText } = require('../utils/autoTranslate');
@@ -505,6 +506,8 @@ router.get('/counts', authenticateToken, async (req, res) => {
               .select('id')
               .maybeSingle();
             if (!released) continue;
+            // Card bookings: take the held money now (the daily cron retries failures).
+            captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
 
             // 2. Transfer funds to provider's wallet — only when the client's
             // money was held in the app (direct bookings were paid outside).

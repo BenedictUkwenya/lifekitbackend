@@ -13,6 +13,7 @@
 const express = require('express');
 const { enforceAllPlans } = require('../services/planEnforcement');
 const { recheckEndedPlans } = require('../services/planGrants');
+const { planCronTick } = require('../services/planCheckout');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { t, getUserLang } = require('../utils/translate');
@@ -20,6 +21,8 @@ const { notifyUser } = require('../services/notificationService');
 const { getSettings } = require('../config/settings');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
+const { captureDueCardBookings } = require('../services/paymentGateway');
+const { syncStaleCheckouts } = require('../services/cardCheckout');
 const { buildDailyPayouts, runCertificateChecks } = require('../services/payouts');
 
 function verifyCronSecret(req, res) {
@@ -128,6 +131,13 @@ router.get('/check-trials', async (req, res) => {
       results.plansRechecked = await recheckEndedPlans();
     } catch (e) {
       console.error('[CRON] plan recheck failed:', e.message);
+    }
+
+    // Website plan payments: settle missed callbacks, email renewal reminders.
+    try {
+      results.webPlans = await planCronTick();
+    } catch (e) {
+      console.error('[CRON] web plans failed:', e.message);
     }
 
     // Trials and paid periods end here: park listings / groups over the
@@ -377,6 +387,8 @@ router.get('/check-bookings', async (req, res) => {
 
           results.completed++;
           await chatRoutes.insertSystemStatusMessage(booking.id, BOOKING_STATUS.COMPLETED);
+          // Card bookings: take the held money now (the daily cron retries failures).
+          captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
           await notifyUser({
             userId: booking.client_id,
             title: t('notifications.bookingCompleted.titleClient', clientLang),
@@ -406,6 +418,11 @@ router.get('/check-bookings', async (req, res) => {
         console.error(`[CRON] check-bookings failed for ${booking.id}:`, e.message);
       }
     }
+
+    // Card payments: take money for finished bookings still only held, and
+    // settle checkouts whose Flitt callback never arrived.
+    results.cardCaptures = await captureDueCardBookings().catch((e) => ({ error: e.message }));
+    results.cardCheckouts = await syncStaleCheckouts(now).catch((e) => ({ error: e.message }));
 
     console.log('[CRON] check-bookings completed:', results);
     return res.json({ ok: true, ...results });

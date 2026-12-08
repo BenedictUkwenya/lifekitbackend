@@ -33,6 +33,8 @@ async function buildDailyPayouts(now = new Date(), { force = false } = {}) {
     .select('id, provider_id, status, service_price, total_price, service_fee, total_amount, captured_amount, payment_method, completed_at, cancelled_at')
     .in('status', [BOOKING_STATUS.COMPLETED, BOOKING_STATUS.LATE_CANCELLED])
     .in('payment_method', PAID_OUT_METHODS)
+    // Only money Flitt actually took (a hold is not money yet).
+    .in('payment_status', ['captured', 'partially_captured'])
     .is('payout_id', null)
     .limit(2000);
   if (error) throw error;

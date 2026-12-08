@@ -10,6 +10,13 @@
 // their refund/payout rules until they settle; new bookings are 'direct'.
 const IN_APP_PAYMENTS = process.env.IN_APP_PAYMENTS === 'true';
 
+// Card payments through Flitt (brief task 1): money is held on the card at
+// booking, taken when the booking completes, released on a free cancel.
+// Off unless CARD_PAYMENTS=true AND Flitt keys (or FLITT_TEST) are set.
+// Switching it on also means updating the "pay the provider directly" copy
+// (provider-web LegalPage, aiRoutes prompts) in the same release.
+const CARD_PAYMENTS = process.env.CARD_PAYMENTS === 'true' && require('../services/flitt').configured();
+
 /** True when this booking's money is held in LifeKit wallets. */
 const heldInApp = (booking) =>
   booking?.payment_method === 'wallet' && Number(booking?.total_price) > 0;
@@ -23,4 +30,4 @@ const PAYMENTS_DISABLED_ERROR = {
 const requireInAppPayments = (req, res, next) =>
   IN_APP_PAYMENTS ? next() : res.status(403).json(PAYMENTS_DISABLED_ERROR);
 
-module.exports = { IN_APP_PAYMENTS, heldInApp, PAYMENTS_DISABLED_ERROR, requireInAppPayments };
+module.exports = { IN_APP_PAYMENTS, CARD_PAYMENTS, heldInApp, PAYMENTS_DISABLED_ERROR, requireInAppPayments };

@@ -8,6 +8,7 @@
 // book), so the read endpoint is unauthenticated and cacheable. Writing is admin
 // only. Only keys listed in config/settings.js are ever returned or accepted.
 const express = require('express');
+const { CARD_PAYMENTS } = require('../config/payments');
 const router = express.Router();
 const authenticateAdmin = require('../middleware/adminMiddleware');
 const {
@@ -21,7 +22,8 @@ router.get('/', async (req, res) => {
   try {
     const settings = await getSettings();
     res.set('Cache-Control', 'public, max-age=60');
-    res.json({ settings });
+    // card_payments tells the app whether checkout takes the card (Flitt).
+    res.json({ settings: { ...settings, card_payments: CARD_PAYMENTS } });
   } catch (e) {
     console.error('Settings read error:', e.message);
     res.status(500).json({ error: 'Could not load settings.' });

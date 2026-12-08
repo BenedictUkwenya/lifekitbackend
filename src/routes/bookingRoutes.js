@@ -5,7 +5,9 @@ const authenticateToken = require('../middleware/authMiddleware');
 const chatRoutes = require('./chatRoutes');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser, notifyUsers } = require('../services/notificationService');
-const { IN_APP_PAYMENTS, heldInApp } = require('../config/payments');
+const { IN_APP_PAYMENTS, CARD_PAYMENTS, heldInApp } = require('../config/payments');
+const { startCardCheckout } = require('../services/cardCheckout');
+const { announceBookingRequest } = require('../services/bookingAnnounce');
 const { getSettings } = require('../config/settings');
 const { hasStarted } = require('../utils/bookingTiming');
 const { priceBooking, chargedAmount } = require('../services/pricing');
@@ -20,7 +22,7 @@ const {
   cancellationOutcome,
   disputeWindow,
 } = require('../services/bookingRules');
-const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
+const { settle, captureDueCardBookings, PaymentNotAvailableError } = require('../services/paymentGateway');
 const { getAccountChecks } = require('../services/accountChecks');
 
 // Dispute photos: private bucket, stored as paths, signed when read.
@@ -244,9 +246,13 @@ router.post('/', authenticateToken, async (req, res) => {
     // Clients pay providers directly unless in-app payments are switched on
     // (see config/payments.js). Free bookings (swaps) never touch a wallet.
     // Paying in the app adds the bank's card commission (customer pays it).
-    const quote = await priceBooking(price, { inApp: IN_APP_PAYMENTS && Number(price) > 0 });
+    // Only app builds that have the card payment screen send card_checkout;
+    // older builds keep booking with direct payment.
+    const cardCapable = CARD_PAYMENTS && req.body.card_checkout === true;
+    const quote = await priceBooking(price, { inApp: (cardCapable || IN_APP_PAYMENTS) && Number(price) > 0 });
     chargeAmount = quote.total_amount;
-    const payInApp = IN_APP_PAYMENTS && quote.total_amount > 0;
+    const payByCard = cardCapable && quote.total_amount > 0;
+    const payInApp = !payByCard && IN_APP_PAYMENTS && quote.total_amount > 0;
 
     if (payInApp) {
     const { data: clientWallet, error: walletFetchError } = await supabaseAdmin
@@ -287,9 +293,7 @@ router.post('/', authenticateToken, async (req, res) => {
     });
     }
 
-    const { data: booking, error: bookingError } = await supabaseAdmin
-      .from('bookings')
-      .insert({
+    const row = {
         client_id: clientId,
         provider_id: service.provider_id,
         service_id,
@@ -308,8 +312,20 @@ router.post('/', authenticateToken, async (req, res) => {
         status: BOOKING_STATUS.REQUESTED,
         client_confirmed: false,
         provider_confirmed: false,
-        payment_method: payInApp ? 'wallet' : 'direct',
-      })
+        payment_method: payByCard ? 'card' : payInApp ? 'wallet' : 'direct',
+    };
+
+    // Card: the booking is created only once Flitt confirms the hold
+    // (routes/paymentRoutes.js), so providers never see unpaid requests.
+    if (payByCard) {
+      const checkout = await startCardCheckout({ row, clientId, serviceTitle: service.title, lang: req.headers['accept-language'] });
+      if (checkout.error) return res.status(checkout.status).json(checkout.error);
+      return res.status(201).json({ message: 'Complete the payment to send your booking.', payment_required: true, checkout });
+    }
+
+    const { data: booking, error: bookingError } = await supabaseAdmin
+      .from('bookings')
+      .insert(row)
       .select()
       .single();
 
@@ -318,25 +334,7 @@ router.post('/', authenticateToken, async (req, res) => {
       throw new Error('Failed to create booking record.');
     }
 
-    const { data: providerProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('language')
-      .eq('id', service.provider_id)
-      .maybeSingle();
-    const providerLang = getUserLang(providerProfile);
-    const { data: clientProfile } = await supabaseAdmin
-      .from('profiles').select('full_name').eq('id', clientId).maybeSingle();
-    const isSwap = parseFloat(total_price) === 0;
-
-    await notifyUser({
-      userId: service.provider_id,
-      title: isSwap
-        ? t('notifications.bookingRequest.titleSwap', providerLang)
-        : t('notifications.bookingRequest.title', providerLang),
-      message: t('notifications.bookingRequest.message', providerLang, { service: service.title, name: clientProfile?.full_name || 'A client' }),
-      type: 'booking_request',
-      referenceId: booking.id,
-    });
+    await announceBookingRequest(booking, service.title);
 
     res.status(201).json({ message: 'Booking request sent.', booking });
 
@@ -905,6 +903,8 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
           return res.json({ message: 'Booking already completed.', status: BOOKING_STATUS.COMPLETED });
         }
         await chatRoutes.insertSystemStatusMessage(id, BOOKING_STATUS.COMPLETED);
+        // Card bookings: take the held money now (the daily cron retries failures).
+        captureDueCardBookings({ bookingId: id }).catch((e) => console.error('[flitt] capture', id, e.message));
 
         // Pay the provider only when the client's money was held in the app;
         // direct bookings were paid to the provider outside LifeKit.
