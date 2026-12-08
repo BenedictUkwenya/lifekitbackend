@@ -368,11 +368,18 @@ router.put('/:id', authenticateToken, async (req, res) => {
         const statusOnlyUpdate = hasServiceFieldUpdates && Object.keys(updateData).every((key) => key === 'status');
         // Filling in a new service for the first time isn't an "edit".
         const isInitialSetup = existingService.status === 'draft' || !(Number(existingService.price) > 0);
-        const shouldCountEdit = hasServiceFieldUpdates && !statusOnlyUpdate && !isInitialSetup;
+        // Changing the price (or option prices) never uses up an edit: Helpers
+        // must be able to keep prices current, and edits wait for review anyway.
+        const PRICE_KEYS = ['price', 'service_options', 'pricing_type', 'status'];
+        const priceOnlyUpdate = hasServiceFieldUpdates && Object.keys(updateData).every((key) => PRICE_KEYS.includes(key));
+        const shouldCountEdit = hasServiceFieldUpdates && !statusOnlyUpdate && !priceOnlyUpdate && !isInitialSetup;
+        // Edits allowed on a live listing; 0 means no limit (settings).
+        const editLimit = Number((await getSettings()).service_edit_limit) || 0;
 
-        if (shouldCountEdit && (existingService.edit_count || 0) >= 2) {
+        if (shouldCountEdit && editLimit > 0 && (existingService.edit_count || 0) >= editLimit) {
             return res.status(403).json({
-                error: 'You have reached the maximum edit limit (2) for this service. Please contact support for further changes.'
+                error: `You have reached the maximum edit limit (${editLimit}) for this service. Please contact support for further changes.`,
+                code: 'edit_limit_reached',
             });
         }
 
