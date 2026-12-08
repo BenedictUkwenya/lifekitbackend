@@ -14,6 +14,7 @@ const LISTING_CONTENT_FIELDS = [
     'title', 'description', 'price', 'currency', 'image_urls', 'location_text',
     'latitude', 'longitude', 'category_id', 'service_type', 'pricing_type', 'service_options',
 ];
+const PRICE_FIELDS = ['price', 'pricing_type', 'service_options'];
 const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
     || (a != null && b != null && typeof a !== 'object' && String(a) === String(b));
 
@@ -409,7 +410,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
             if (existingService.hidden_reason === PLAN_HIDDEN) updateData.hidden_reason = null;
         }
-        const { listing_approval_required: needsApproval } = await getSettings();
+        const { listing_approval_required: needsApproval, price_changes_need_review: reviewPrices } = await getSettings();
         if (needsApproval) {
             if (updateData.status === 'active' && existingService.status !== 'active') {
                 updateData.status = 'pending';
@@ -420,6 +421,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 const changes = {};
                 for (const key of LISTING_CONTENT_FIELDS) {
                     if (updateData[key] === undefined) continue;
+                    // Prices go live at once unless an admin wants them reviewed.
+                    if (!reviewPrices && PRICE_FIELDS.includes(key)) continue;
                     if (sameValue(updateData[key], existingService[key])) { delete updateData[key]; continue; }
                     changes[key] = updateData[key];
                     delete updateData[key];
