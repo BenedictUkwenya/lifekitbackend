@@ -25,6 +25,7 @@ const DEFAULTS = {
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
   free_plan_services: { value: 1, type: 'number', min: 0, max: 50, label: 'Listings on Helper Free' },
   helper_plus_listings: { value: 3, type: 'number', min: 1, max: 100, label: 'Listings on Helper Plus' },
+  session_max_days: { value: 30, type: 'number', min: 0, max: 365, label: 'Days before the app asks people to sign in again (0 = never)' },
   price_changes_need_review: { value: false, type: 'boolean', label: 'Price changes on a live listing wait for admin review (off = prices update at once)' },
   service_edit_limit: { value: 0, type: 'number', min: 0, max: 50, label: 'Edits allowed on a live listing (0 = no limit; edits still wait for review; price changes never count)' },
   free_groups_created: { value: 2, type: 'number', min: 0, max: 100, label: 'Groups a LifeKit Free member can create' },
