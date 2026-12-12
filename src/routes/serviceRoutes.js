@@ -1,5 +1,6 @@
 // src/routes/serviceRoutes.js
 const { getAccountChecks } = require('../services/accountChecks');
+const { notifyAdmins } = require('../services/notificationService');
 const { getSettings } = require('../config/settings');
 const { listingLimit, PLAN_HIDDEN } = require('../config/plans');
 const { enforceListings } = require('../services/planEnforcement');
@@ -504,6 +505,14 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
         }
 
+        if (pendingReview) {
+            await notifyAdmins({
+                type: 'admin_listing',
+                title: existingService.status === 'active' ? 'Listing edit to approve' : 'New listing to approve',
+                message: `"${String(updateData.title || existingService.title || '').slice(0, 60)}" is waiting for your review.`,
+                referenceId: id,
+            });
+        }
         res.status(200).json({
             message: res.locals.publishBlocked
                 ? 'Saved. It will go live once your provider verification is complete.'
@@ -737,7 +746,11 @@ router.post('/request-category', authenticateToken, async (req, res) => {
 
         if (error) throw error;
 
-        // Optional: Notify the Admin (if you have a specific Admin ID, or just store it in DB for the panel)
+        await notifyAdmins({
+            type: 'admin_request',
+            title: 'New service request',
+            message: `Someone asked for "${String(category_name).slice(0, 60)}".`,
+        });
         
         res.status(201).json({ message: "Category request submitted successfully!" });
     } catch (error) {

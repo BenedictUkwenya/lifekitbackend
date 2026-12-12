@@ -53,6 +53,19 @@ const CATEGORY_BY_TYPE = {
   we_miss_you: 'tips',
   opportunity: 'tips',
   admin_alert: 'tips',
+
+  // Admin queues (notificationService.notifyAdmins): pushed and emailed by default.
+  admin_listing: 'account',
+  admin_verification: 'account',
+  admin_dispute: 'account',
+  admin_report: 'account',
+  admin_payout_account: 'account',
+  admin_document: 'account',
+  admin_request: 'account',
+  admin_support: 'account',
+  admin_payment_alert: 'account',
+  admin_certificate: 'account',
+  admin_payout_batch: 'account',
   system: 'tips',
 };
 

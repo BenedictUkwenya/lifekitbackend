@@ -268,7 +268,8 @@ router.get('/overview', async (req, res) => {
       supabaseAdmin.from('transactions').select('amount').eq('type', 'payment').eq('status', 'success'),
       supabaseAdmin.from('bookings').select('*', head),
       supabaseAdmin.from('profiles').select('*', head),
-      supabaseAdmin.from('services').select('*', head).eq('status', 'pending'),
+      // New listings and edits to live listings both wait for review.
+      supabaseAdmin.from('services').select('*', head).or('status.eq.pending,pending_changes.not.is.null'),
       supabaseAdmin.from('bookings').select('*', head).eq('status', 'disputed'),
       supabaseAdmin.from('support_tickets').select('*', head).eq('status', 'open'),
       supabaseAdmin.from('user_reports').select('*', head).eq('status', 'pending'),
@@ -277,7 +278,28 @@ router.get('/overview', async (req, res) => {
     ]);
 
     const now = new Date();
+    // Compliance queues (each degrades to 0 if a table is missing).
+    const { preauth_alert_day: alertDay = 27 } = await getSettings();
+    const holdCutoff = new Date(now.getTime() - (alertDay - 1) * 24 * 3600 * 1000).toISOString();
+    const soon = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const [verif, payoutAcc, docs, idv, holds, certs] = await Promise.all([
+      supabaseAdmin.from('profiles').select('id').eq('provider_review_status', 'pending'),
+      supabaseAdmin.from('payout_accounts').select('user_id').eq('status', 'pending'),
+      supabaseAdmin.from('provider_documents').select('user_id').eq('status', 'pending'),
+      supabaseAdmin.from('identity_verifications').select('user_id').eq('status', 'review'),
+      supabaseAdmin.from('bookings').select('*', head).eq('payment_method', 'card')
+        .in('status', [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION, BOOKING_STATUS.DISPUTED])
+        .lte('created_at', holdCutoff),
+      supabaseAdmin.from('provider_documents').select('*', head).eq('kind', 'criminal_record')
+        .in('status', ['pending', 'approved']).lte('expires_on', soon),
+    ]);
+    const ids = (r) => (r?.data || []).map((x) => x.id || x.user_id);
+    const verifyPeople = new Set([...ids(verif), ...ids(payoutAcc), ...ids(docs), ...ids(idv)]);
+
     res.json({
+      pending_verifications: verifyPeople.size,
+      payment_alerts: holds?.count || 0,
+      expiring_certificates: certs?.count || 0,
       total_revenue: (revenue.data || []).reduce((acc, t) => acc + Math.abs(Number(t.amount)), 0),
       total_bookings: bookings.count || 0,
       total_users: users.count || 0,

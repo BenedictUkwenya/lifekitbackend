@@ -104,7 +104,50 @@ async function notifyUsers(notifications) {
   await Promise.all(notifications.map((n) => notifyUser(n)));
 }
 
+/**
+ * Tell every admin that something needs their attention (push + in-app, and
+ * email if they allow it). type is one of ADMIN_TYPES: the app opens the
+ * matching admin screen when the notification is tapped.
+ * A repeat of the same type to the same admin within 10 minutes is skipped,
+ * so a burst of listings or reports doesn't spam the phone.
+ */
+const ADMIN_TYPES = [
+  'admin_listing', 'admin_verification', 'admin_dispute', 'admin_report',
+  'admin_payout_account', 'admin_document', 'admin_request', 'admin_support',
+  'admin_payment_alert', 'admin_certificate', 'admin_payout_batch',
+];
+
+async function notifyAdmins({ type, title, message, referenceId = null }) {
+  try {
+    const { data: admins } = await supabaseAdmin.from('profiles').select('id').eq('role', 'admin');
+    if (!admins?.length) return { sent: 0 };
+    const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    let sent = 0;
+    for (const a of admins) {
+      const { data: recent } = await supabaseAdmin.from('notifications')
+        .select('id').eq('user_id', a.id).eq('type', type).eq('is_read', false)
+        .gte('created_at', since).limit(1);
+      if (recent?.length) continue;
+      await notifyUser({ userId: a.id, type, title, message, referenceId, actionUrl: 'https://admin.lifekithub.com' });
+      sent++;
+    }
+    return { sent };
+  } catch (err) {
+    // Never let an admin alert break the action that triggered it.
+    console.error('[notificationService] notifyAdmins failed:', err.message);
+    return { sent: 0 };
+  }
+}
+
+/** Fire-and-forget wrapper for routes. */
+function alertAdmins(args) {
+  notifyAdmins(args).catch(() => {});
+}
+
 module.exports = {
   notifyUser,
   notifyUsers,
+  notifyAdmins,
+  alertAdmins,
+  ADMIN_TYPES,
 };

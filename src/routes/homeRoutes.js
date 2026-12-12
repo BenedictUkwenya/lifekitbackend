@@ -74,6 +74,25 @@ const getTierWeight = (tier) => {
 };
 
 // 1. Get Active Offers/Banners (Public)
+// GET /home/pulse — photo slides, stories and recent activity for Home.
+// Public and cached briefly per language: it changes slowly and is the same
+// for everyone (activity is anonymous).
+const pulseCache = new Map();
+router.get('/pulse', async (req, res) => {
+  const lang = getLang(req);
+  try {
+    const hit = pulseCache.get(lang);
+    if (hit && Date.now() - hit.at < 60_000) return res.json(hit.data);
+    const data = await require('../services/homePulse').loadPulse(lang);
+    pulseCache.set(lang, { at: Date.now(), data });
+    res.set('Cache-Control', 'public, max-age=60');
+    res.json(data);
+  } catch (error) {
+    console.error('Home pulse error:', error.message);
+    res.json({ hero: [], stories: [], activity: [] });
+  }
+});
+
 router.get('/offers', async (req, res) => {
   const lang = getLang(req);
   try {

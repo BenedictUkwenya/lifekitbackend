@@ -25,9 +25,9 @@ const DEFAULTS = {
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
   free_plan_services: { value: 1, type: 'number', min: 0, max: 50, label: 'Listings on Helper Free' },
   helper_plus_listings: { value: 3, type: 'number', min: 1, max: 100, label: 'Listings on Helper Plus' },
-  photo_changes_need_review: { value: false, type: 'boolean', label: 'Photo changes on a live listing wait for admin review (off = photos update at once)' },
+  photo_changes_need_review: { value: true, type: 'boolean', label: 'Photo changes on a live listing wait for admin review (off = photos update at once)' },
   session_max_days: { value: 30, type: 'number', min: 0, max: 365, label: 'Days before the app asks people to sign in again (0 = never)' },
-  price_changes_need_review: { value: false, type: 'boolean', label: 'Price changes on a live listing wait for admin review (off = prices update at once)' },
+  price_changes_need_review: { value: true, type: 'boolean', label: 'Price changes on a live listing wait for admin review (off = prices update at once)' },
   service_edit_limit: { value: 0, type: 'number', min: 0, max: 50, label: 'Edits allowed on a live listing (0 = no limit; edits still wait for review; price changes never count)' },
   free_groups_created: { value: 2, type: 'number', min: 0, max: 100, label: 'Groups a LifeKit Free member can create' },
   gracy_daily_limit_free: { value: 0, type: 'number', min: 0, max: 1000, label: 'Gracy messages per day on LifeKit Free (0 = Gracy not included on Free)' },
@@ -48,13 +48,13 @@ const DEFAULTS = {
   preauth_alert_day: { value: 27, type: 'number', min: 1, max: 30, label: 'Unresolved booking alert (day)' },
   // Helpers pay the launch rate for their first N days (from approval), then
   // the "after" rate. The after rate isn't decided yet, so it starts equal.
-  provider_commission_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Provider commission, launch period (%)' },
+  provider_commission_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission, launch period (%)' },
   provider_commission_launch_days: { value: 90, type: 'number', min: 0, max: 3650, label: 'Launch commission period (days from approval)' },
-  provider_commission_after_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Provider commission after the launch period (%)' },
+  provider_commission_after_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission after the launch period (%)' },
   // The bank's card commission, added to the customer's total at checkout.
   // Only applies when the customer pays by card in the app, not to direct
   // (cash / transfer) payments to the Helper.
-  bank_fee_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Bank commission, paid by the customer (%)' },
+  bank_fee_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Bank commission, paid by the customer (%)' },
 
   certificate_max_age_months: { value: 3, type: 'number', min: 1, max: 60, label: 'Criminal record certificate max age (months)' },
   certificate_renewal_months: { value: 12, type: 'number', min: 1, max: 120, label: 'Criminal record certificate renewal (months)' },
@@ -74,6 +74,8 @@ const DEFAULTS = {
   provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },
   provider_flag_report_count: { value: 3, type: 'number', min: 1, label: 'Flag provider at report count' },
 
+  // Decided 12 Dec 2026: phone by SMS is required, but only once Didit is Live
+  // (no SMS arrives in Sandbox and nobody could book). Flip to true then.
   phone_verification_required: { value: false, type: 'boolean', label: 'Phone number must be confirmed by SMS code (needs Didit live)' },
   customer_checks_required: { value: true, type: 'boolean', label: 'Customers must confirm email, phone and 18+ before booking' },
   provider_verification_required: { value: true, type: 'boolean', label: 'Providers must be verified and approved before publishing' },

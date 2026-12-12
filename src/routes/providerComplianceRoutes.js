@@ -17,6 +17,7 @@
 // Files go to the private bucket provider_docs and are only ever served
 // through signed URLs that expire after a few minutes.
 const express = require('express');
+const { notifyAdmins } = require('../services/notificationService');
 const multer = require('multer');
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
@@ -164,6 +165,12 @@ router.post('/documents', upload.single('file'), async (req, res) => {
       await supabaseAdmin.from('provider_documents').update({ status: 'superseded' })
         .eq('user_id', userId).eq('kind', 'criminal_record').neq('id', data.id).in('status', ['pending', 'approved']);
     }
+    await notifyAdmins({
+      type: 'admin_document',
+      title: 'New provider document',
+      message: kind === 'criminal_record' ? 'A criminal record certificate was uploaded.' : 'A provider uploaded a document to check.',
+      referenceId: userId,
+    });
     res.status(201).json({ document: publicDocument(data) });
   } catch (error) {
     console.error('Document upload error:', error.message);
@@ -333,6 +340,14 @@ router.put('/payout-account', async (req, res) => {
     if (existing?.proof_document_id && existing.proof_document_id !== proofId) {
       await supabaseAdmin.from('provider_documents').update({ status: 'superseded' }).eq('id', existing.proof_document_id);
     }
+    await notifyAdmins({
+      type: 'admin_payout_account',
+      title: nameMatches === false ? 'Payout account: name does not match ID' : 'Payout account to approve',
+      message: nameMatches === false
+        ? 'The account holder name differs from the verified ID. Payouts are paused until you check the proof.'
+        : 'A provider added or changed their bank account. Payouts wait for your approval.',
+      referenceId: userId,
+    });
     res.json({
       payout_account: publicAccount(data),
       name_mismatch: nameMatches === false,

@@ -4,7 +4,7 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const chatRoutes = require('./chatRoutes');
 const { t, getUserLang } = require('../utils/translate');
-const { notifyUser, notifyUsers } = require('../services/notificationService');
+const { notifyUser, notifyUsers, notifyAdmins } = require('../services/notificationService');
 const { IN_APP_PAYMENTS, CARD_PAYMENTS, heldInApp } = require('../config/payments');
 const { startCardCheckout } = require('../services/cardCheckout');
 const { announceBookingRequest } = require('../services/bookingAnnounce');
@@ -436,6 +436,12 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
       referenceId: id,
     });
 
+    await notifyAdmins({
+      type: 'admin_dispute',
+      title: 'New dispute',
+      message: 'A customer reported a problem with a booking. The money stays held until you decide.',
+      referenceId: id,
+    });
     res.status(201).json({ message: 'Dispute opened.', dispute: await withSignedPhotos(dispute) });
   } catch (error) {
     console.error('Dispute error:', error.message);
@@ -508,6 +514,12 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
       message: 'The provider added their side to your report. Our team will decide soon.',
       type: 'booking_dispute',
       referenceId: id,
+    });
+    await notifyAdmins({
+      type: 'admin_dispute',
+      title: 'Provider replied to a dispute',
+      message: 'Both sides are in. The dispute is ready for your decision.',
+      referenceId: req.params.id,
     });
     res.json({ message: 'Reply saved.', dispute: await withSignedPhotos(updated) });
   } catch (error) {

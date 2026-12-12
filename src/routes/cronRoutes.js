@@ -17,7 +17,7 @@ const { planCronTick } = require('../services/planCheckout');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { t, getUserLang } = require('../utils/translate');
-const { notifyUser } = require('../services/notificationService');
+const { notifyUser, notifyAdmins } = require('../services/notificationService');
 const { getSettings } = require('../config/settings');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
@@ -424,6 +424,27 @@ router.get('/check-bookings', async (req, res) => {
     results.cardCaptures = await captureDueCardBookings().catch((e) => ({ error: e.message }));
     results.cardCheckouts = await syncStaleCheckouts(now).catch((e) => ({ error: e.message }));
 
+    // Card holds about to run out (day 27 of 30): tell the admins.
+    try {
+      const { preauth_alert_day: alertDay } = await getSettings();
+      const cutoff = new Date(now.getTime() - (alertDay - 1) * 24 * 3600 * 1000).toISOString();
+      const { count } = await supabaseAdmin.from('bookings')
+        .select('id', { count: 'exact', head: true })
+        .eq('payment_method', 'card')
+        .in('status', ['requested', 'booked', 'awaiting_confirmation', 'disputed'])
+        .lte('created_at', cutoff);
+      results.holdAlerts = count || 0;
+      if (count > 0) {
+        await notifyAdmins({
+          type: 'admin_payment_alert',
+          title: 'Card holds running out',
+          message: `${count} booking(s) are on day ${alertDay} of the card hold. Capture or release them before day 30.`,
+        });
+      }
+    } catch (e) {
+      results.holdAlerts = { error: e.message };
+    }
+
     console.log('[CRON] check-bookings completed:', results);
     return res.json({ ok: true, ...results });
   } catch (err) {
@@ -447,7 +468,15 @@ router.get('/payouts', async (req, res) => {
 router.get('/certificates', async (req, res) => {
   if (!verifyCronSecret(req, res)) return;
   try {
-    res.json({ ok: true, ...(await runCertificateChecks(new Date())) });
+    const result = await runCertificateChecks(new Date());
+    if (result?.expired > 0) {
+      await notifyAdmins({
+        type: 'admin_certificate',
+        title: 'Certificates expired',
+        message: `${result.expired} provider certificate(s) expired today; ${result.hidden_listings} listing(s) were hidden.`,
+      });
+    }
+    res.json({ ok: true, ...result });
   } catch (error) {
     console.error('[cron] certificates error:', error.message);
     res.status(500).json({ error: error.message });
