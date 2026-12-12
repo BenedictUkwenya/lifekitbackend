@@ -195,7 +195,7 @@ router.post('/', authenticateToken, async (req, res) => {
       const checks = await getAccountChecks(clientId);
       if (!checks.customer_ready) {
         return res.status(403).json({
-          error: 'Please confirm your phone number and age before booking.',
+          error: 'Please finish your account checks (Verification) before booking.',
           code: 'account_checks_required',
           missing: checks.missing_customer,
         });

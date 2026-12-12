@@ -50,9 +50,13 @@ function evaluate({
     payout: ['pending', 'mismatch', 'approved'].includes(payout) && Boolean(payoutAccount?.proof_document_id),
     review: profile?.provider_review_status === 'approved',
   };
-  const providerSteps = PROVIDER_STEPS.filter((k) =>
+  // Phone is only checked while an admin requires it (settings); the SMS
+  // provider (Didit) must be live for codes to arrive.
+  const phoneRequired = settings.phone_verification_required === true;
+  const needed = (k) => k !== 'phone' || phoneRequired;
+  const providerSteps = PROVIDER_STEPS.filter((k) => needed(k) &&
     (k !== 'skills' || requirements.skill_proof) && (k !== 'certificate' || requirements.criminal_record));
-  const customerReady = CUSTOMER_STEPS.every((k) => steps[k]);
+  const customerReady = CUSTOMER_STEPS.filter(needed).every((k) => steps[k]);
   const beforeReview = providerSteps.filter((k) => k !== 'review');
   return {
     steps,
@@ -63,7 +67,7 @@ function evaluate({
     provider_can_submit: beforeReview.every((k) => steps[k]) && !['pending', 'approved'].includes(profile?.provider_review_status),
     provider_ready: providerSteps.every((k) => steps[k]) && !profile?.provider_suspended_at,
     provider_steps: providerSteps,
-    requirements,
+    requirements: { ...requirements, phone: phoneRequired },
     certificate_state: certState,
     certificate_expires_on: cert?.expires_on || null,
     agreement_version: agreementVersion,
@@ -71,7 +75,7 @@ function evaluate({
     payout_status: payout,
     teaches_minors: Boolean(profile?.teaches_minors),
     suspended: Boolean(profile?.provider_suspended_at),
-    missing_customer: CUSTOMER_STEPS.filter((k) => !steps[k]),
+    missing_customer: CUSTOMER_STEPS.filter((k) => needed(k) && !steps[k]),
     missing_provider: providerSteps.filter((k) => !steps[k]),
   };
 }

@@ -55,6 +55,14 @@ async function startPlanCheckout({ userId, email, side, tier, period, lang }) {
   const amount = priceFor(settings, side, tier, period);
   if (!amount) return { status: 400, error: 'Unknown plan.', code: 'unknown_plan' };
 
+  // Verified accounts only: customer checks for LifeKit Plus, a verified
+  // identity for Helper plans (same rule as the app).
+  const checks = await require('./accountChecks').getAccountChecks(userId);
+  const verified = side === 'helper' ? checks?.steps?.identity === true : checks?.customer_ready === true;
+  if (!verified) {
+    return { status: 403, error: 'Please verify your account in the LifeKit app first.', code: 'verification_required' };
+  }
+
   const id = crypto.randomUUID();
   const orderId = `${ORDER_PREFIX}${id}`;
   const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();

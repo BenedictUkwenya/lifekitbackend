@@ -410,7 +410,11 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
             if (existingService.hidden_reason === PLAN_HIDDEN) updateData.hidden_reason = null;
         }
-        const { listing_approval_required: needsApproval, price_changes_need_review: reviewPrices } = await getSettings();
+        const {
+            listing_approval_required: needsApproval,
+            price_changes_need_review: reviewPrices,
+            photo_changes_need_review: reviewPhotos,
+        } = await getSettings();
         if (needsApproval) {
             if (updateData.status === 'active' && existingService.status !== 'active') {
                 updateData.status = 'pending';
@@ -423,6 +427,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     if (updateData[key] === undefined) continue;
                     // Prices go live at once unless an admin wants them reviewed.
                     if (!reviewPrices && PRICE_FIELDS.includes(key)) continue;
+                    // Photos too; admins can still edit or remove them later.
+                    if (!reviewPhotos && key === 'image_urls') continue;
                     if (sameValue(updateData[key], existingService[key])) { delete updateData[key]; continue; }
                     changes[key] = updateData[key];
                     delete updateData[key];
@@ -469,36 +475,32 @@ router.put('/:id', authenticateToken, async (req, res) => {
         }
 
         // 3. Update Availability (Provider Schedules)
-        // If the frontend sent an availability array, we save it to the separate table
+        // One row per weekday for this provider. Written with the service key:
+        // the anon client has no user session, so RLS (auth.uid() = provider_id)
+        // silently rejected every write and schedules were never saved.
+        // providerId is the signed-in user, so this stays owner-only.
         if (availability && Array.isArray(availability)) {
-            
-            // Loop through the days sent from Flutter
-            for (const daySlot of availability) {
-                // Check if this day already exists for this provider
-                const { data: existingDay } = await supabase
+            const rows = availability
+                .filter((d) => d && typeof d.day === 'string')
+                .map((d) => ({
+                    provider_id: providerId,
+                    day_of_week: d.day,
+                    is_active: d.active === true,
+                    start_time: d.start || '09:00',
+                    end_time: d.end || '17:00',
+                }));
+            for (const row of rows) {
+                const { data: existingDay, error: readErr } = await supabaseAdmin
                     .from('provider_schedules')
                     .select('id')
                     .eq('provider_id', providerId)
-                    .eq('day_of_week', daySlot.day)
-                    .single();
-
-                if (existingDay) {
-                    // Update existing row
-                    await supabase.from('provider_schedules').update({
-                        is_active: daySlot.active,
-                        start_time: daySlot.start,
-                        end_time: daySlot.end
-                    }).eq('id', existingDay.id);
-                } else {
-                    // Insert new row
-                    await supabase.from('provider_schedules').insert({
-                        provider_id: providerId,
-                        day_of_week: daySlot.day,
-                        is_active: daySlot.active,
-                        start_time: daySlot.start,
-                        end_time: daySlot.end
-                    });
-                }
+                    .eq('day_of_week', row.day_of_week)
+                    .maybeSingle();
+                if (readErr) throw readErr;
+                const { error: writeErr } = existingDay
+                    ? await supabaseAdmin.from('provider_schedules').update(row).eq('id', existingDay.id)
+                    : await supabaseAdmin.from('provider_schedules').insert(row);
+                if (writeErr) throw writeErr;
             }
         }
 

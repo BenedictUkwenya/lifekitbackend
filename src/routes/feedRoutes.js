@@ -42,13 +42,16 @@ const getCommunityLimitContext = async (userId) => {
 // to a window of the most recent posts, then the requested page is sliced
 // from that ranked list. Without ?limit the whole ranked window is returned.
 const FEED_WINDOW = 500;
+const POST_TAGS = ['general', 'skill_offer', 'service', 'looking_for', 'tip', 'swap'];
 
 router.get('/posts', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   const limit = req.query.limit ? Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20)) : null;
   const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  // Topic chips in the app (Skill offer, Tips, Swap, ...) filter by post tag.
+  const tag = POST_TAGS.includes(req.query.tag) ? req.query.tag : null;
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('posts')
       .select(`
         *,
@@ -57,6 +60,8 @@ router.get('/posts', authenticateToken, async (req, res) => {
       `)
       .order('created_at', { ascending: false })
       .limit(FEED_WINDOW);
+    if (tag) query = query.eq('tag', tag);
+    const { data, error } = await query;
 
     if (error) throw error;
 

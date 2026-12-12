@@ -19,11 +19,20 @@ const signedUp = {
 const settings = { certificate_reminder_days: 30 };
 const now = new Date('2026-12-02T10:00:00Z');
 
-test('a customer can book only with email, phone and 18+', () => {
-  assert.equal(evaluate({ emailConfirmedAt: 't', profile: done }).customer_ready, true);
-  assert.deepEqual(evaluate({ emailConfirmedAt: null, profile: done }).missing_customer, ['email']);
-  assert.deepEqual(evaluate({ emailConfirmedAt: 't', profile: { age_confirmed_at: 't' } }).missing_customer, ['phone']);
-  assert.deepEqual(evaluate({ emailConfirmedAt: 't', profile: { phone_verified_at: 't' } }).missing_customer, ['adult']);
+test('a customer can book only with email, phone and 18+ (phone while required)', () => {
+  const settings = { phone_verification_required: true };
+  assert.equal(evaluate({ emailConfirmedAt: 't', profile: done, settings }).customer_ready, true);
+  assert.deepEqual(evaluate({ emailConfirmedAt: null, profile: done, settings }).missing_customer, ['email']);
+  assert.deepEqual(evaluate({ emailConfirmedAt: 't', profile: { age_confirmed_at: 't' }, settings }).missing_customer, ['phone']);
+  assert.deepEqual(evaluate({ emailConfirmedAt: 't', profile: { phone_verified_at: 't' }, settings }).missing_customer, ['adult']);
+});
+
+test('phone is skipped while phone_verification_required is off', () => {
+  const r = evaluate({ emailConfirmedAt: 't', profile: { age_confirmed_at: 't' } });
+  assert.equal(r.customer_ready, true);
+  assert.deepEqual(r.missing_customer, []);
+  assert.equal(r.requirements.phone, false);
+  assert.ok(!r.provider_steps.includes('phone'));
 });
 
 test('a provider submits after every step, and publishes only after approval', () => {
