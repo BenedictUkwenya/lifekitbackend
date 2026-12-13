@@ -21,7 +21,8 @@ const {
 router.get('/', async (req, res) => {
   try {
     const settings = await getSettings();
-    res.set('Cache-Control', 'public, max-age=60');
+    // Edge-cached briefly; admin changes reach everyone within about a minute.
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=120');
     // card_payments tells the app whether checkout takes the card (Flitt).
     res.json({ settings: { ...settings, card_payments: CARD_PAYMENTS } });
   } catch (e) {

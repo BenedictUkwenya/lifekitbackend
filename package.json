@@ -14,6 +14,7 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "@supabase/supabase-js": "^2.81.1",
+    "@vercel/functions": "^4.0.0",
     "axios": "^1.13.5",
     "cors": "^2.8.5",
     "date-fns": "^4.1.0",

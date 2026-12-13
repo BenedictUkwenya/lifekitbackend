@@ -1,5 +1,6 @@
 // src/routes/homeRoutes.js
 const express = require('express');
+const { edgeCache } = require('../middleware/edgeCache');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware'); 
@@ -78,14 +79,13 @@ const getTierWeight = (tier) => {
 // Public and cached briefly per language: it changes slowly and is the same
 // for everyone (activity is anonymous).
 const pulseCache = new Map();
-router.get('/pulse', async (req, res) => {
+router.get('/pulse', edgeCache(60, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
     const hit = pulseCache.get(lang);
     if (hit && Date.now() - hit.at < 60_000) return res.json(hit.data);
     const data = await require('../services/homePulse').loadPulse(lang);
     pulseCache.set(lang, { at: Date.now(), data });
-    res.set('Cache-Control', 'public, max-age=60');
     res.json(data);
   } catch (error) {
     console.error('Home pulse error:', error.message);
@@ -93,7 +93,7 @@ router.get('/pulse', async (req, res) => {
   }
 });
 
-router.get('/offers', async (req, res) => {
+router.get('/offers', edgeCache(120, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
     const { data: offers, error } = await supabase
@@ -118,7 +118,7 @@ router.get('/offers', async (req, res) => {
 
 // 2. Get Popular Services (Public)
 // 2. Get Popular Services (Public & Dynamic)
-router.get('/popular-services', async (req, res) => {
+router.get('/popular-services', edgeCache(60, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
     // 1. Fetch active services with provider subscription tier
@@ -156,7 +156,7 @@ router.get('/popular-services', async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
-router.get('/explore', async (req, res) => {
+router.get('/explore', edgeCache(60, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
     const [
@@ -228,7 +228,7 @@ router.get('/explore', async (req, res) => {
 });
 // 3. Get ROOT Service Categories (Main Page)
 // This only returns categories that DO NOT have a parent.
-router.get('/categories', async (req, res) => {
+router.get('/categories', edgeCache(300, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
     const { data: categories, error } = await supabase

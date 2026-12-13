@@ -9,6 +9,8 @@ const chatRoutes = require('./chatRoutes');
 const { heldInApp } = require('../config/payments');
 const { chargedAmount, roundTetri } = require('../services/pricing');
 const { getSettings } = require('../config/settings');
+const { commissionPercentFor } = require('../config/plans');
+const { moneyBreakdown, sumBreakdowns } = require('../services/bookingMoney');
 const { PAYMENT_ACTION, RuleError, partialRefundSplit, workingDaysBetween } = require('../services/bookingRules');
 const { settle, PaymentNotAvailableError } = require('../services/paymentGateway');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
@@ -402,6 +404,7 @@ router.get('/bookings/all', async (req, res) => {
       .select(`
         *,
         profiles!client_id(full_name, id),
+        provider:profiles!provider_id(full_name, created_at, provider_submitted_at, provider_reviewed_at),
         services(title, service_categories(name), profiles:provider_id(full_name))
       `)
       .order('created_at', { ascending: false })
@@ -409,14 +412,18 @@ router.get('/bookings/all', async (req, res) => {
 
     if (error) throw error;
     const now = new Date();
+    const settings = await getSettings();
+    // Where every booking's money goes (payments brief step 4).
     const bookings = (data || []).map((booking) => ({
       ...booking,
-      is_overdue: isOverdueBooking(booking, now)
+      is_overdue: isOverdueBooking(booking, now),
+      money: moneyBreakdown(booking, settings, commissionPercentFor(booking.provider, booking.created_at, settings)),
     }));
 
     const overdueJobs = bookings.filter((booking) => booking.is_overdue).length;
     res.json({
       bookings,
+      totals: sumBreakdowns(bookings.map((b) => b.money)),
       stats: {
         overdue_jobs: overdueJobs
       }

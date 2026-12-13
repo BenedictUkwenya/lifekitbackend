@@ -1,4 +1,5 @@
 const express = require('express');
+const { afterResponse } = require('../utils/background');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
@@ -436,12 +437,12 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
       referenceId: id,
     });
 
-    await notifyAdmins({
+    afterResponse(notifyAdmins({
       type: 'admin_dispute',
       title: 'New dispute',
       message: 'A customer reported a problem with a booking. The money stays held until you decide.',
       referenceId: id,
-    });
+    }), 'admin alert');
     res.status(201).json({ message: 'Dispute opened.', dispute: await withSignedPhotos(dispute) });
   } catch (error) {
     console.error('Dispute error:', error.message);
@@ -515,12 +516,12 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
       type: 'booking_dispute',
       referenceId: id,
     });
-    await notifyAdmins({
+    afterResponse(notifyAdmins({
       type: 'admin_dispute',
       title: 'Provider replied to a dispute',
       message: 'Both sides are in. The dispute is ready for your decision.',
       referenceId: req.params.id,
-    });
+    }), 'admin alert');
     res.json({ message: 'Reply saved.', dispute: await withSignedPhotos(updated) });
   } catch (error) {
     console.error('Dispute response error:', error.message);

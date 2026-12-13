@@ -7,6 +7,7 @@
 //   POST /account/phone/check     { phone_number, code }
 //   POST /account/provider/submit send a ready provider to Grace's review queue
 const express = require('express');
+const { afterResponse } = require('../utils/background');
 const { notifyAdmins } = require('../services/notificationService');
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
@@ -126,12 +127,12 @@ router.post('/provider/submit', async (req, res) => {
       .update({ provider_review_status: 'pending', provider_review_reason: null, provider_submitted_at: new Date().toISOString() })
       .eq('id', req.user.id);
     if (error) throw error;
-    await notifyAdmins({
+    afterResponse(notifyAdmins({
       type: 'admin_verification',
       title: 'Provider waiting for verification',
       message: 'A provider sent their checks for review.',
       referenceId: req.user.id,
-    });
+    }), 'admin alert');
     res.json(await getAccountChecks(req.user.id));
   } catch (error) {
     console.error('Provider submit error:', error.message);

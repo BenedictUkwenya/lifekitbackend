@@ -1,4 +1,5 @@
 const express = require('express');
+const { afterResponse } = require('../utils/background');
 const { notifyAdmins } = require('../services/notificationService');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
@@ -39,7 +40,7 @@ router.post('/', authenticateToken, async (req, res) => {
       .single();
 
     if (error) throw error;
-    await notifyAdmins({ type: 'admin_support', title: 'New support message', message: 'Someone contacted LifeKit support.' });
+    afterResponse(notifyAdmins({ type: 'admin_support', title: 'New support message', message: 'Someone contacted LifeKit support.' }), 'admin alert');
     res.status(201).json({ ticket: data });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -96,7 +97,7 @@ router.post('/report', authenticateToken, async (req, res) => {
       .single();
 
     if (error) throw error;
-    await notifyAdmins({ type: 'admin_report', title: 'New report', message: 'A listing or user was reported.', referenceId: data?.id || null });
+    afterResponse(notifyAdmins({ type: 'admin_report', title: 'New report', message: 'A listing or user was reported.', referenceId: data?.id || null }), 'admin alert');
     res.status(201).json({ report: data });
   } catch (error) {
     res.status(500).json({ error: error.message });

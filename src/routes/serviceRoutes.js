@@ -9,6 +9,7 @@ const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateFields } = require('../utils/autoTranslate');
+const { afterResponse } = require('../utils/background');
 
 // What a customer sees: changing any of these on a live listing needs approval.
 const LISTING_CONTENT_FIELDS = [
@@ -227,9 +228,11 @@ router.post('/', authenticateToken, async (req, res) => {
             // Fire-and-forget: translate in the background without blocking the response
             const inserted = data[0];
             if (inserted) {
-                translateFields({ title: insertTitle, description: insertDesc })
-                    .then(t => supabaseAdmin.from('services').update(t).eq('id', inserted.id))
-                    .catch(err => console.warn('[autoTranslate] POST standalone:', err.message));
+                afterResponse(
+                    translateFields({ title: insertTitle, description: insertDesc })
+                        .then(t => supabaseAdmin.from('services').update(t).eq('id', inserted.id)),
+                    'autoTranslate POST standalone',
+                );
             }
 
             return res.status(201).json({ message: 'Standalone Service created!', services: data });
@@ -253,9 +256,11 @@ router.post('/', authenticateToken, async (req, res) => {
 
         // Fire-and-forget: translate all inserted services in the background
         (data || []).forEach(svc => {
-            translateFields({ title: svc.title, description: svc.description })
-                .then(t => supabaseAdmin.from('services').update(t).eq('id', svc.id))
-                .catch(err => console.warn('[autoTranslate] POST multi:', err.message));
+            afterResponse(
+                translateFields({ title: svc.title, description: svc.description })
+                    .then(t => supabaseAdmin.from('services').update(t).eq('id', svc.id)),
+                'autoTranslate POST multi',
+            );
         });
 
         res.status(201).json({ message: 'Services created successfully!', services: data });
@@ -444,19 +449,20 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
         }
 
-        // Auto-translate title / description if either is being updated
+        // Auto-translate title / description after the save, so the provider
+        // doesn't wait for the translation service (up to 8 s per field).
         const needsTranslation = updateData.title !== undefined || updateData.description !== undefined;
-        if (needsTranslation) {
-            try {
-                const translations = await translateFields({
-                    title:       updateData.title       ?? existingService.title,
-                    description: updateData.description ?? existingService.description,
-                });
-                Object.assign(updateData, translations);
-            } catch (err) {
-                // Non-fatal — save proceeds without translations
-                console.warn('[autoTranslate] PUT translate failed:', err.message);
-            }
+        const translateSource = needsTranslation ? {
+            title:       updateData.title       ?? existingService.title,
+            description: updateData.description ?? existingService.description,
+        } : null;
+
+        if (translateSource) {
+            afterResponse(
+                translateFields(translateSource)
+                    .then(t => supabaseAdmin.from('services').update(t).eq('id', id).eq('provider_id', providerId)),
+                'autoTranslate PUT',
+            );
         }
 
         const shouldUpdateServiceTable = Object.keys(updateData).length > 0;
@@ -506,12 +512,12 @@ router.put('/:id', authenticateToken, async (req, res) => {
         }
 
         if (pendingReview) {
-            await notifyAdmins({
+            afterResponse(notifyAdmins({
                 type: 'admin_listing',
                 title: existingService.status === 'active' ? 'Listing edit to approve' : 'New listing to approve',
                 message: `"${String(updateData.title || existingService.title || '').slice(0, 60)}" is waiting for your review.`,
                 referenceId: id,
-            });
+            }), 'admin alert');
         }
         res.status(200).json({
             message: res.locals.publishBlocked
@@ -746,11 +752,11 @@ router.post('/request-category', authenticateToken, async (req, res) => {
 
         if (error) throw error;
 
-        await notifyAdmins({
+        afterResponse(notifyAdmins({
             type: 'admin_request',
             title: 'New service request',
             message: `Someone asked for "${String(category_name).slice(0, 60)}".`,
-        });
+        }), 'admin alert');
         
         res.status(201).json({ message: "Category request submitted successfully!" });
     } catch (error) {

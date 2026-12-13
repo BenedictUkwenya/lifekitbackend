@@ -73,6 +73,13 @@ app.use(express.json());
 app.use(globalLimiter);
 
 // --- Simple Test & Health Check Routes ---
+// Tiny, no-database check: the keep-warm job pings it so the function
+// doesn't fall asleep (cold starts cost 2-4 s on the free plan).
+app.get('/health', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, region: process.env.VERCEL_REGION || null });
+});
+
 app.get('/', (req, res) => {
   res.status(200).send('Lifekit Backend server is running!');
 });

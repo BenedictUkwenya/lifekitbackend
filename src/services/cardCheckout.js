@@ -13,6 +13,7 @@ const { getSettings } = require('../config/settings');
 const flitt = require('./flitt');
 const { announceBookingRequest } = require('./bookingAnnounce');
 const { roundTetri } = require('./pricing');
+const { cardFacts } = require('./bookingMoney');
 
 const CHECKOUT_LIFETIME_SECONDS = 60 * 60; // the hosted page stays open an hour
 
@@ -151,6 +152,8 @@ async function applyFlittOrder(order) {
     payment_status: captureStatus === 'captured' ? 'captured' : 'held',
     flitt_order_id: orderId,
     paid_at: new Date().toISOString(),
+    // Card country (for the 2% / 2.5% Flitt fee) and Flitt's own references.
+    ...cardFacts(order, await getSettings()),
   }).select().single();
 
   if (error || !booking) {

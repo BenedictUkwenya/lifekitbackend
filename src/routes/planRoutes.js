@@ -13,7 +13,7 @@ const { webPlansOpen, startPlanCheckout, syncPlanCheckout } = require('../servic
 
 router.get('/', async (req, res) => {
   try {
-    res.set('Cache-Control', 'public, max-age=60');
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
     const settings = await getSettings();
     // web_checkout: the website can sell plans by card right now.
     res.json({ ...planCatalog(settings), web_checkout: webPlansOpen(settings) });

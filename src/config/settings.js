@@ -70,6 +70,7 @@ const DEFAULTS = {
   flitt_international_monthly_total_gel: { value: 10000, type: 'number', min: 0, label: 'Flitt: international cards monthly total (GEL)' },
   flitt_fee_domestic_percent: { value: 2, type: 'number', min: 0, max: 100, label: 'Flitt fee, Georgian cards (%)' },
   flitt_fee_foreign_percent: { value: 2.5, type: 'number', min: 0, max: 100, label: 'Flitt fee, foreign cards (%)' },
+  georgian_card_bins: { value: '', type: 'string', label: 'Card BINs of Georgian banks, comma separated (2% Flitt fee; other cards count as foreign). Empty = treat unknown cards as Georgian' },
 
   provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },
   provider_flag_report_count: { value: 3, type: 'number', min: 1, label: 'Flag provider at report count' },

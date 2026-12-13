@@ -1,5 +1,6 @@
 // src/routes/eventRoutes.js  ── UPDATED to support categories + featured events
 const express = require('express');
+const { edgeCache } = require('../middleware/edgeCache');
 const router = express.Router();
 const { supabaseAdmin, supabase } = require('../config/supabase');
 const authenticateAdmin  = require('../middleware/adminMiddleware');
@@ -56,7 +57,7 @@ function cleanEventInput(body = {}, { partial = false } = {}) {
  * Now returns: category, event_time, is_featured columns
  * Mobile uses this for the Figma-style events tab
  */
-router.get('/events', async (req, res) => {
+router.get('/events', edgeCache(120, { byLanguage: true }), async (req, res) => {
   try {
     const { category } = req.query; // optional ?category=Theatre
 
@@ -85,7 +86,7 @@ router.get('/events', async (req, res) => {
  * GET /feeds/events/featured
  * Returns only featured events for the hero carousel
  */
-router.get('/events/featured', async (req, res) => {
+router.get('/events/featured', edgeCache(120, { byLanguage: true }), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('events')
@@ -107,7 +108,7 @@ router.get('/events/featured', async (req, res) => {
  * GET /feeds/events/categories
  * Returns distinct category list for the category filter chips
  */
-router.get('/events/categories', async (req, res) => {
+router.get('/events/categories', edgeCache(600, { byLanguage: true }), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('events')
