@@ -133,8 +133,12 @@ router.get('/popular-services', edgeCache(60, { byLanguage: true }), async (req,
     if (error) throw error;
     services = services || [];
 
-    // 2. Premium spotlight sorting: Business > Pro > Plus > Free, then rating desc
+    // 2. Listings with real photos first (Home looks empty with grey cards),
+    // then premium spotlight: Business > Pro > Plus > Free, then rating desc.
+    const { photosOf } = require('../services/homePulse');
     services.sort((a, b) => {
+      const photoDiff = (photosOf(b).length > 0) - (photosOf(a).length > 0);
+      if (photoDiff !== 0) return photoDiff;
       const tierA = a?.profiles?.subscription_tier;
       const tierB = b?.profiles?.subscription_tier;
       const weightDiff = getTierWeight(tierB) - getTierWeight(tierA);
@@ -149,7 +153,8 @@ router.get('/popular-services', edgeCache(60, { byLanguage: true }), async (req,
 
     res.status(200).json({
       message: 'Popular services fetched successfully!',
-      services: services.slice(0, 6).map(s => localiseService(s, lang)),
+      // 10, so Popular Providers (built from these) has enough people with photos.
+      services: services.slice(0, 10).map(s => localiseService(s, lang)),
     });
   } catch (error) {
     console.error('Popular Services Error:', error.message);
