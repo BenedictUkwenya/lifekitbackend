@@ -10,6 +10,22 @@ const express = require('express');
 const router = express.Router();
 const axios = require('axios');
 const { supabaseAdmin } = require('../config/supabase');
+const { getSettings } = require('../config/settings');
+const { edgeCache } = require('../middleware/edgeCache');
+const google = require('../services/googlePlaces');
+
+/** Google is used when a key is set and the admin setting is on. */
+async function useGoogle() {
+  if (!google.isConfigured()) return false;
+  try { return (await getSettings()).google_places_enabled !== false; } catch { return true; }
+}
+/** Public base URL of this API, for photo links. */
+function baseUrl(req) {
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0];
+  return `${process.env.NODE_ENV === 'production' ? 'https' : proto}://${req.get('host')}`;
+}
+const langOf = (req) => google.langOf(req.query.lang || req.get('accept-language'));
+const scoreOf = google._test.score;
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -190,7 +206,7 @@ function fromOsm(el) {
 }
 
 // GET /places/nearby?lat=..&lng=..&radius=..
-router.get('/nearby', async (req, res) => {
+router.get('/nearby', edgeCache(3600, { staleSeconds: 21600, byLanguage: true }), async (req, res) => {
   const lat = parseFloat(req.query.lat);
   const lng = parseFloat(req.query.lng);
   const radius = Math.min(Math.max(parseInt(req.query.radius, 10) || 3000, 500), 10000);
@@ -202,6 +218,20 @@ router.get('/nearby', async (req, res) => {
     source,
   });
 
+  if (await useGoogle()) {
+    try {
+      const category = String(req.query.category || 'all').toLowerCase();
+      const places = await google.nearby({ lat, lng, category, lang: langOf(req), base: baseUrl(req) });
+      if (places.length) {
+        const sorted = category === 'all'
+          ? places.sort((a, b) => scoreOf(b) - scoreOf(a))
+          : places.sort((a, b) => a.distance_km - b.distance_km);
+        return res.json({ places: sorted, area: google.areaOfAll(sorted), source: 'google' });
+      }
+    } catch (err) {
+      console.warn('Google Places nearby failed, using OpenStreetMap:', err.response?.status || err.message);
+    }
+  }
   try {
     const fresh = await cachedNear(lat, lng, { freshOnly: true });
     if (fresh.length >= 8) return respond(fresh, 'cache');
@@ -232,11 +262,20 @@ router.get('/nearby', async (req, res) => {
 // GET /places/popular?lat=..&lng=..  — "Highlights": landmarks and the places
 // with the most real information, nearest first among equals. (There are no
 // real ratings to rank by yet.)
-router.get('/popular', async (req, res) => {
+router.get('/popular', edgeCache(3600, { staleSeconds: 21600, byLanguage: true }), async (req, res) => {
   const lat = parseFloat(req.query.lat);
   const lng = parseFloat(req.query.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
     return res.status(400).json({ error: 'lat and lng required' });
+  }
+  if (await useGoogle()) {
+    try {
+      const places = await google.nearby({ lat, lng, category: 'all', lang: langOf(req), base: baseUrl(req) });
+      const top = places.filter((p) => p.rating).sort((a, b) => scoreOf(b) - scoreOf(a)).slice(0, 15);
+      if (top.length) return res.json({ places: top, source: 'google' });
+    } catch (err) {
+      console.warn('Google Places popular failed:', err.response?.status || err.message);
+    }
   }
   try {
     const rows = await cachedNear(lat, lng, { freshOnly: false });
@@ -251,6 +290,66 @@ router.get('/popular', async (req, res) => {
   } catch (err) {
     console.error('Highlights error:', err.message);
     res.json({ places: [] });
+  }
+});
+
+// GET /places/where — rough location from the visitor's connection (Vercel
+// adds these headers for free). Used when the app has no GPS permission, so
+// Places shows the user's own city instead of always Tbilisi. Never cached.
+router.get('/where', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const num = (h) => { const v = parseFloat(req.get(h)); return Number.isFinite(v) ? v : null; };
+  const lat = num('x-vercel-ip-latitude');
+  const lng = num('x-vercel-ip-longitude');
+  let city = req.get('x-vercel-ip-city') || null;
+  try { if (city) city = decodeURIComponent(city); } catch { /* keep raw */ }
+  res.json({
+    lat, lng, city,
+    country_code: req.get('x-vercel-ip-country') || null,
+    source: lat != null ? 'ip' : 'none',
+  });
+});
+
+// GET /places/discover?lat=..&lng=.. — curated rows (top rated, open now,
+// hidden gems, cafés, food, sights, nightlife, wellness). Google only.
+router.get('/discover', edgeCache(3600, { staleSeconds: 21600, byLanguage: true }), async (req, res) => {
+  const lat = parseFloat(req.query.lat);
+  const lng = parseFloat(req.query.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return res.status(400).json({ error: 'lat and lng required' });
+  }
+  if (!(await useGoogle())) return res.json({ collections: [], source: 'openstreetmap' });
+  try {
+    const { collections, area } = await google.discover({ lat, lng, lang: langOf(req), base: baseUrl(req) });
+    res.json({ collections, area, source: 'google' });
+  } catch (err) {
+    console.warn('Google Places discover failed:', err.response?.status || err.message);
+    res.json({ collections: [], source: 'error' });
+  }
+});
+
+// GET /places/photo?name=places/../photos/..&w=800 — redirects to the image.
+// The edge keeps it for a day, so each photo costs one Google call per day at most.
+router.get('/photo', edgeCache(86400, { staleSeconds: 604800 }), async (req, res) => {
+  if (!google.isConfigured()) return res.status(404).end();
+  try {
+    const uri = await google.photo({ name: String(req.query.name || ''), w: req.query.w });
+    res.redirect(302, uri);
+  } catch (err) {
+    res.set('Cache-Control', 'no-store');
+    res.status(err.status || 502).json({ error: 'Photo unavailable' });
+  }
+});
+
+// GET /places/g/:placeId — full Google details (reviews, hours, phone, photos).
+router.get('/g/:placeId', edgeCache(21600, { staleSeconds: 86400, byLanguage: true }), async (req, res) => {
+  if (!google.isConfigured()) return res.status(404).json({ error: 'Place not found' });
+  try {
+    const place = await google.details({ id: req.params.placeId, lang: langOf(req), base: baseUrl(req) });
+    res.json({ place });
+  } catch (err) {
+    res.set('Cache-Control', 'no-store');
+    res.status(err.status || (err.response?.status === 404 ? 404 : 502)).json({ error: 'Place not available' });
   }
 });
 
