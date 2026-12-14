@@ -16,6 +16,7 @@ const {
   getSettingsDetailed,
   setSetting,
 } = require('../config/settings');
+const { usageToday } = require('../services/apiBudget');
 
 // GET /settings
 router.get('/', async (req, res) => {
@@ -35,8 +36,10 @@ router.get('/', async (req, res) => {
 router.get('/admin', authenticateAdmin, async (req, res) => {
   try {
     const settings = await getSettingsDetailed();
+    // Today's Google Places usage next to its limits (admin view).
+    const api_usage = await usageToday().catch(() => ({}));
     res.set('Cache-Control', 'private, no-store');
-    res.json({ settings });
+    res.json({ settings, api_usage });
   } catch (e) {
     console.error('Admin settings read error:', e.message);
     res.status(500).json({ error: 'Could not load settings.' });

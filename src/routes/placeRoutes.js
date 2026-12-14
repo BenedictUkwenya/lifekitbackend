@@ -26,6 +26,8 @@ function baseUrl(req) {
 }
 const langOf = (req) => google.langOf(req.query.lang || req.get('accept-language'));
 const scoreOf = google._test.score;
+// Fallback answers (limit reached, Google down) are only kept briefly at the edge.
+const SHORT_CACHE = 'public, max-age=0, s-maxage=300, stale-while-revalidate=60';
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -229,7 +231,8 @@ router.get('/nearby', edgeCache(3600, { staleSeconds: 21600, byLanguage: true })
         return res.json({ places: sorted, area: google.areaOfAll(sorted), source: 'google' });
       }
     } catch (err) {
-      console.warn('Google Places nearby failed, using OpenStreetMap:', err.response?.status || err.message);
+      console.warn('Google Places nearby failed, using OpenStreetMap:', err.code || err.response?.status || err.message);
+      res.set('Cache-Control', SHORT_CACHE);
     }
   }
   try {
@@ -321,9 +324,11 @@ router.get('/discover', edgeCache(3600, { staleSeconds: 21600, byLanguage: true 
   if (!(await useGoogle())) return res.json({ collections: [], source: 'openstreetmap' });
   try {
     const { collections, area } = await google.discover({ lat, lng, lang: langOf(req), base: baseUrl(req) });
+    if (!collections.length) res.set('Cache-Control', SHORT_CACHE);
     res.json({ collections, area, source: 'google' });
   } catch (err) {
     console.warn('Google Places discover failed:', err.response?.status || err.message);
+    res.set('Cache-Control', SHORT_CACHE);
     res.json({ collections: [], source: 'error' });
   }
 });

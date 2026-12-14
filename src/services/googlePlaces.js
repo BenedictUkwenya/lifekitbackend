@@ -11,6 +11,7 @@
 //   - photos go through /places/photo, which the edge caches for a day
 // The key never leaves the server.
 const axios = require('axios');
+const { spend } = require('./apiBudget');
 
 const API = 'https://places.googleapis.com/v1';
 const GRID = 0.05; // degrees (~5 km)
@@ -170,6 +171,7 @@ function score(p) {
 }
 
 async function searchNearby(lat, lng, types, lang) {
+  await spend('google_places');
   const res = await axios.post(`${API}/places:searchNearby`, {
     includedTypes: types,
     maxResultCount: 20,
@@ -229,6 +231,7 @@ const AMENITIES = [
 async function details({ id, lang = 'en', base }) {
   if (!/^[A-Za-z0-9_-]{10,300}$/.test(id)) throw Object.assign(new Error('bad id'), { status: 400 });
   const g = await cached(`d|${id}|${lang}`, async () => {
+    await spend('google_places');
     const res = await axios.get(`${API}/places/${id}`, {
       params: { languageCode: lang },
       headers: { 'X-Goog-Api-Key': key(), 'X-Goog-FieldMask': DETAIL_FIELDS },
@@ -272,6 +275,7 @@ async function photo({ name, w = 800 }) {
   }
   const width = Math.min(Math.max(parseInt(w, 10) || 800, 200), 1600);
   return cached(`p|${name}|${width}`, async () => {
+    await spend('google_photos');
     const res = await axios.get(`${API}/${name}/media`, {
       params: { maxWidthPx: width, skipHttpRedirect: true, key: key() },
       timeout: 12000,
