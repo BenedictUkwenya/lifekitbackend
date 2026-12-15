@@ -20,8 +20,9 @@ const { translateText, translateFields } = require('../utils/autoTranslate');
 const { getAccountChecks } = require('../services/accountChecks');
 const { namesMatch, formatIban, certificateState, bulkTransferCsv } = require('../services/compliance');
 const {
-  buildDailyPayouts, markBatchSent, releaseHeldPayouts, restoreCertificateListings,
+  buildDailyPayouts, markBatchSent, releaseHeldPayouts, restoreCertificateListings, submitBatchToBank, checkBankPayouts, retryPayout,
 } = require('../services/payouts');
+const tbc = require('../services/tbcBis');
 
 // ── i18n helpers ──────────────────────────────────────────────────────────────
 function getLang(req) {
@@ -1528,12 +1529,23 @@ router.get('/payouts', async (req, res) => {
     const { data: held } = await supabaseAdmin.from('payouts')
       .select('id, amount, hold_reason, created_at, provider:profiles!provider_id(full_name, email)')
       .eq('status', 'held').order('created_at', { ascending: true });
+    const { data: failed } = await supabaseAdmin.from('payouts')
+      .select('id, batch_id, amount, holder_name, iban, bank_error, bank_status, failed_at, retry_count, provider:profiles!provider_id(full_name, email)')
+      .eq('status', 'failed').order('failed_at', { ascending: false });
+    const debit = tbc.debitIban();
     res.json({
       batches: (batches || []).map((b) => ({
         ...b,
         payouts: (payouts || []).filter((p) => p.batch_id === b.id).map((p) => ({ ...p, iban: p.iban ? formatIban(p.iban) : null })),
       })),
       held: held || [],
+      failed: (failed || []).map((p) => ({ ...p, iban: p.iban ? formatIban(p.iban) : null })),
+      // Which TBC connection payouts use (no secrets).
+      bank: {
+        connected: tbc.isConfigured(),
+        test: tbc.isTest(),
+        debit_account: debit ? `${debit.slice(0, 6)}…${debit.slice(-4)}` : null,
+      },
     });
   } catch (error) {
     console.error('Admin payouts error:', error.message);
@@ -1565,6 +1577,36 @@ router.get('/payouts/:batchId/file', async (req, res) => {
   } catch (error) {
     console.error('Payout file error:', error.message);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /admin/payouts/:batchId/submit — send the batch to TBC now (plan A)
+router.post('/payouts/:batchId/submit', async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await submitBatchToBank(req.params.batchId)) });
+  } catch (error) {
+    console.error('Submit payouts error:', error.message);
+    res.status(error.status && error.status < 500 ? error.status : 502).json({ error: error.message });
+  }
+});
+
+// POST /admin/payouts/check — ask TBC for the latest transfer results now
+router.post('/payouts/check', async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await checkBankPayouts()) });
+  } catch (error) {
+    console.error('Check payouts error:', error.message);
+    res.status(502).json({ error: error.message });
+  }
+});
+
+// POST /admin/payouts/payout/:payoutId/retry — send one failed payout again
+router.post('/payouts/payout/:payoutId/retry', async (req, res) => {
+  try {
+    res.json(await retryPayout(req.params.payoutId));
+  } catch (error) {
+    console.error('Retry payout error:', error.message);
+    res.status(error.status && error.status < 500 ? error.status : 502).json({ error: error.message });
   }
 });
 

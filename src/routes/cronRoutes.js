@@ -23,7 +23,9 @@ const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
 const { captureDueCardBookings } = require('../services/paymentGateway');
 const { syncStaleCheckouts } = require('../services/cardCheckout');
-const { buildDailyPayouts, runCertificateChecks } = require('../services/payouts');
+const {
+  buildDailyPayouts, runCertificateChecks, submitBatchToBank, checkBankPayouts,
+} = require('../services/payouts');
 
 function verifyCronSecret(req, res) {
   const secret = process.env.CRON_SECRET;
@@ -457,9 +459,28 @@ router.get('/check-bookings', async (req, res) => {
 router.get('/payouts', async (req, res) => {
   if (!verifyCronSecret(req, res)) return;
   try {
-    res.json({ ok: true, ...(await buildDailyPayouts(new Date())) });
+    // 1) Settle earlier batches first, 2) build today's, 3) send it to TBC.
+    const checked = await checkBankPayouts().catch((e) => ({ error: e.message }));
+    const built = await buildDailyPayouts(new Date());
+    let bank = null;
+    const settings = await getSettings();
+    if (built.batch_id && !built.already_built && settings.payout_auto_submit !== false) {
+      bank = await submitBatchToBank(built.batch_id).catch((e) => ({ error: e.message }));
+    }
+    res.json({ ok: true, ...built, bank, checked });
   } catch (error) {
     console.error('[cron] payouts error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ── Task 11: ask TBC which payout transfers went through (afternoon) ──
+router.get('/payout-status', async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  try {
+    res.json({ ok: true, ...(await checkBankPayouts()) });
+  } catch (error) {
+    console.error('[cron] payout-status error:', error.message);
     res.status(500).json({ error: error.message });
   }
 });

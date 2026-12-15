@@ -73,6 +73,7 @@ const DEFAULTS = {
   google_places_enabled: { value: true, type: 'boolean', label: 'Use Google for Places (photos, ratings, reviews). Off = free OpenStreetMap data' },
   google_places_daily_limit: { value: 300, type: 'number', min: 0, max: 100000, label: 'Most Google Places searches + detail lookups per day (UTC). After that Places uses free OpenStreetMap data until midnight. 0 = no Google calls' },
   google_photos_daily_limit: { value: 1000, type: 'number', min: 0, max: 100000, label: 'Most Google place photos fetched per day (UTC). After that cards show the category picture' },
+  payout_auto_submit: { value: true, type: 'boolean', label: 'Send each morning\'s payout batch to TBC automatically (you still approve it in TBC internet banking). Off = press Send to TBC in Payouts' },
   georgian_card_bins: { value: '', type: 'string', label: 'Card BINs of Georgian banks, comma separated (2% Flitt fee; other cards count as foreign). Empty = treat unknown cards as Georgian' },
 
   provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },

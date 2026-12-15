@@ -44,6 +44,10 @@
     {
       "path": "/cron/certificates",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/cron/payout-status",
+      "schedule": "0 13 * * *"
     }
   ]
 }
