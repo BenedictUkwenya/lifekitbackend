@@ -32,6 +32,9 @@ const CATEGORY_BY_TYPE = {
   swap_proposal: 'swaps',
   swap_accepted: 'swaps',
   swap_declined: 'swaps',
+  swap_countered: 'swaps',
+  swap_cancelled: 'swaps',
+  swap_note: 'swaps',
 
   reminder_48h: 'reminders',
   reminder_24h: 'reminders',

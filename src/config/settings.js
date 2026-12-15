@@ -42,6 +42,7 @@ const DEFAULTS = {
   auto_complete_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Auto-complete (hours)' },
   confirmation_reminder_hours: { value: 24, type: 'number', min: 1, max: 168, label: 'Confirmation reminder (hours after service)' },
   dispute_window_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Dispute window (hours)' },
+  swap_offer_expiry_hours: { value: 72, type: 'number', min: 6, max: 720, label: 'Skill Swap offer expires after (hours without an answer)' },
   dispute_decision_working_days: { value: 5, type: 'number', min: 1, max: 90, label: 'Dispute decision target (working days)' },
   payout_delay_business_days: { value: 1, type: 'number', min: 0, max: 30, label: 'Payout delay (business days)' },
   preauth_validity_days: { value: 30, type: 'number', min: 1, max: 30, label: 'Pre-authorisation validity (days)' },

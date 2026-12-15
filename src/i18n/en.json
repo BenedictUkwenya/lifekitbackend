@@ -56,7 +56,7 @@
     },
     "swapAccepted": {
       "title": "🎉 Swap Accepted!",
-      "message": "Your Skill Swap proposal was accepted! Check your bookings."
+      "message": "Your skill swap is on! Open Skill Swap to see both sessions."
     },
     "swapDeclined": {
       "title": "😔 Swap Declined",
@@ -107,6 +107,27 @@
     "chatMessage": {
       "title": "New message 💬",
       "message": "{{name}} about \"{{service}}\": {{text}}"
+    },
+    "bookingCancelledByProvider": {
+      "title": "Booking cancelled",
+      "message": "{{name}} cancelled your booking for \"{{service}}\". Sorry about that — you can book another Helper anytime.",
+      "messageRefunded": "{{name}} cancelled your booking for \"{{service}}\". Your money has been returned."
+    },
+    "swapCountered": {
+      "title": "🔁 New counter offer",
+      "message": "{{name}} suggested changes to your swap. Take a look!"
+    },
+    "swapAskedInstead": {
+      "title": "💡 {{name}} asked for something else",
+      "message": "{{name}} would rather swap for \"{{service}}\". Take a look!"
+    },
+    "swapCancelled": {
+      "title": "Swap cancelled",
+      "message": "{{name}} cancelled your skill swap."
+    },
+    "swapNote": {
+      "title": "💬 {{name}} about your swap",
+      "message": "{{note}}"
     }
   },
   "errors": {

@@ -600,10 +600,22 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
         const money = await settle(booking, PAYMENT_ACTION.RELEASE, { note: `Refund for Booking #${booking.id}` });
         const refunded = money.moved;
 
+        // Declining a request and cancelling an accepted booking read differently.
+        let key = 'notifications.bookingUpdateDeclined';
+        let vars = {};
+        if (booking.status === BOOKING_STATUS.BOOKED) {
+          key = 'notifications.bookingCancelledByProvider';
+          const [{ data: prov }, { data: svc }] = await Promise.all([
+            supabaseAdmin.from('profiles').select('full_name').eq('id', booking.provider_id).maybeSingle(),
+            supabaseAdmin.from('services').select('title').eq('id', booking.service_id).maybeSingle(),
+          ]);
+          vars = { name: prov?.full_name || 'Your Helper', service: svc?.title || 'a service' };
+        }
+
         await notifyUser({
             userId: booking.client_id,
-            title: t('notifications.bookingUpdateDeclined.title', clientLang),
-            message: t(refunded ? 'notifications.bookingUpdateDeclined.messageRefunded' : 'notifications.bookingUpdateDeclined.message', clientLang),
+            title: t(`${key}.title`, clientLang, vars),
+            message: t(refunded ? `${key}.messageRefunded` : `${key}.message`, clientLang, vars),
             type: 'booking_update',
             referenceId: id,
         });
@@ -1138,8 +1150,15 @@ router.get('/:id', authenticateToken, async (req, res) => {
     // on every visit and the submit failed with "already reviewed").
     const { data: myReview } = await supabaseAdmin
       .from('reviews').select('id').eq('booking_id', id).eq('reviewer_id', userId).maybeSingle();
+    // Free bookings may be half of a skill swap: link back to it.
+    let swapId = null;
+    if (Number(booking.total_price) === 0) {
+      const { data: sw } = await supabaseAdmin.from('swap_requests').select('id')
+        .or(`booking_id.eq.${id},reverse_booking_id.eq.${id}`).limit(1).maybeSingle();
+      swapId = sw?.id || null;
+    }
     return res.json({
-      booking: { ...rest, i_reviewed: !!myReview, profiles: userId === booking.client_id ? provider : client },
+      booking: { ...rest, i_reviewed: !!myReview, swap_id: swapId, profiles: userId === booking.client_id ? provider : client },
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch booking.' });

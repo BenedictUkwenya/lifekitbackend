@@ -6,6 +6,11 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser } = require('../services/notificationService');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
+const { getSettings } = require('../config/settings');
+const {
+  SwapError, cleanTerms, diffTerms, roleOf, otherUserId, turnOf, assertCanRespond,
+  isExpired, expiryFrom, placeLabel, derivedStatus, matchesWants,
+} = require('../services/swaps');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -55,17 +60,108 @@ async function generateSwapAI(systemInstruction, userPrompt) {
 function stripFences(text) {
   return text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 }
+// ── Shared helpers (v2) ─────────────────────────────────────────────────────
+const SWAP_SELECT = `
+  *,
+  proposer:profiles!proposer_id ( id, full_name, profile_picture_url ),
+  target_user:profiles!target_user_id ( id, full_name, profile_picture_url ),
+  proposer_service:services!proposer_service_id ( id, title, image_urls, price, description, category_id, location_text ),
+  target_service:services!target_service_id ( id, title, image_urls, price, description, category_id, location_text ),
+  booking:bookings!booking_id ( id, status, client_confirmed, provider_confirmed, scheduled_time ),
+  reverse_booking:bookings!reverse_booking_id ( id, status, client_confirmed, provider_confirmed, scheduled_time )
+`;
+
+function sendSwapError(res, err, fallback) {
+  if (err instanceof SwapError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(fallback, err?.message || err);
+  return res.status(500).json({ error: fallback });
+}
+
+async function loadSwap(id) {
+  const { data } = await supabaseAdmin.from('swap_requests').select('*').eq('id', id).maybeSingle();
+  return data;
+}
+
+async function profileBasics(userId) {
+  const { data } = await supabaseAdmin.from('profiles')
+    .select('id, full_name, language').eq('id', userId).maybeSingle();
+  return data || {};
+}
+
+async function logEvent(swapId, actorId, kind, { changes = null, note = null } = {}) {
+  const { error } = await supabaseAdmin.from('swap_events')
+    .insert({ swap_id: swapId, actor_id: actorId, kind, changes, note });
+  if (error) console.warn('swap event not saved:', error.message);
+}
+
+async function notifySwap(userId, key, vars, type, swapId) {
+  const p = await profileBasics(userId);
+  const lang = getUserLang(p);
+  await notifyUser({
+    userId,
+    title: t(`notifications.${key}.title`, lang, vars),
+    message: t(`notifications.${key}.message`, lang, vars),
+    type,
+    referenceId: swapId,
+  });
+}
+
+/** Mark pending offers past their expiry, and accepted swaps whose halves are done. */
+async function tidySwaps(rows) {
+  const now = new Date();
+  const expired = rows.filter((s) => isExpired(s, now)).map((s) => s.id);
+  if (expired.length) {
+    await supabaseAdmin.from('swap_requests')
+      .update({ status: 'expired', updated_at: now.toISOString() })
+      .in('id', expired).eq('status', 'pending');
+  }
+  const done = rows.filter((s) => s.status === 'accepted' && derivedStatus(s) === 'completed').map((s) => s.id);
+  if (done.length) {
+    await supabaseAdmin.from('swap_requests')
+      .update({ status: 'completed', completed_at: now.toISOString(), updated_at: now.toISOString() })
+      .in('id', done).eq('status', 'accepted');
+  }
+  return rows.map((s) => {
+    if (expired.includes(s.id)) return { ...s, status: 'expired' };
+    if (done.includes(s.id)) return { ...s, status: 'completed' };
+    return s;
+  });
+}
+
+/** Adds what the app needs to draw a swap from the viewer's side. */
+function viewFor(swap, userId) {
+  const role = roleOf(swap, userId);
+  return {
+    ...swap,
+    my_role: role,
+    turn_user_id: swap.status === 'pending' ? turnOf(swap) : null,
+    my_turn: swap.status === 'pending' && turnOf(swap) === userId,
+  };
+}
+
+/** Check a counter's service choices belong to the right people. */
+async function assertServices(swap, terms) {
+  const ids = ['proposer_service_id', 'target_service_id'].filter((k) => terms[k]);
+  for (const k of ids) {
+    const owner = k === 'proposer_service_id' ? swap.proposer_id : swap.target_user_id;
+    const { data: svc } = await supabaseAdmin.from('services')
+      .select('id, provider_id, status').eq('id', terms[k]).maybeSingle();
+    if (!svc || svc.provider_id !== owner) throw new SwapError('That service is not theirs to swap.', 'bad_service', 403);
+    if (svc.status && svc.status !== 'active') throw new SwapError('That service is not available right now.', 'service_inactive', 409);
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /swap-requests
-// Propose a swap: I offer my service, targeting another provider's service/category
+// Propose a swap: I offer my service for one of theirs (or a category).
+// Each half can carry its own time, place and length.
 // ─────────────────────────────────────────────────────────────────────────────
 router.post('/', authenticateToken, async (req, res) => {
   const proposerId = req.user.id;
   const {
     proposer_service_id,
     target_user_id,
-    target_service_id,       // optional – they may not have picked yet
+    target_service_id,
     target_category_id,
     target_category_name,
     service_type = 'Default',
@@ -75,7 +171,6 @@ router.post('/', authenticateToken, async (req, res) => {
     ai_match_reason = '',
   } = req.body;
 
-  // Clamp to column precision NUMERIC(5,2) — max 999.99, store as 0–100
   const clampedScore = Math.min(Math.max(Number(ai_match_score) || 0, 0), 100);
 
   if (!proposer_service_id || !target_user_id) {
@@ -86,18 +181,25 @@ router.post('/', authenticateToken, async (req, res) => {
   }
 
   try {
-    // Verify proposer's service belongs to them
+    // Older app versions send one scheduled_time: use it for both halves.
+    const terms = cleanTerms({
+      proposer_time: scheduled_time,
+      target_time: scheduled_time,
+      ...req.body,
+    });
+
     const { data: myService, error: svcErr } = await supabaseAdmin
       .from('services')
       .select('id, title, provider_id')
       .eq('id', proposer_service_id)
       .single();
-
     if (svcErr || !myService || myService.provider_id !== proposerId) {
       return res.status(403).json({ error: 'You do not own this service.' });
     }
+    if (target_service_id) {
+      await assertServices({ proposer_id: proposerId, target_user_id }, { target_service_id });
+    }
 
-    // Check for duplicate pending proposal
     const { data: existing } = await supabaseAdmin
       .from('swap_requests')
       .select('id')
@@ -106,14 +208,15 @@ router.post('/', authenticateToken, async (req, res) => {
       .eq('target_user_id', target_user_id)
       .eq('status', 'pending')
       .maybeSingle();
-
     if (existing) {
-      return res.status(409).json({ error: 'You already have a pending proposal for this match.' });
+      return res.status(409).json({ error: 'You already have a pending proposal for this match.', code: 'duplicate', swap_id: existing.id });
     }
 
+    const settings = await getSettings();
     const { data: swap, error: insertErr } = await supabaseAdmin
       .from('swap_requests')
       .insert({
+        ...terms,
         proposer_id: proposerId,
         proposer_service_id,
         target_user_id,
@@ -121,122 +224,170 @@ router.post('/', authenticateToken, async (req, res) => {
         target_category_id: target_category_id || null,
         target_category_name: target_category_name || null,
         service_type,
-        notes: notes || null,
-        scheduled_time: scheduled_time || null,
+        notes: notes ? String(notes).slice(0, 1000) : null,
+        scheduled_time: terms.target_time || terms.proposer_time || null,
         ai_match_score: clampedScore,
         ai_match_reason,
         status: 'pending',
+        turn_user_id: target_user_id,
+        round: 1,
+        expires_at: expiryFrom(new Date(), settings),
       })
       .select()
       .single();
-
     if (insertErr) throw insertErr;
 
-    const { data: targetProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('language')
-      .eq('id', target_user_id)
-      .maybeSingle();
-    const targetLang = getUserLang(targetProfile);
-    const proposerName = req.user.full_name || 'Someone';
-    await notifyUser({
-      userId: target_user_id,
-      title: t('notifications.swapProposal.title', targetLang),
-      message: t('notifications.swapProposal.message', targetLang, {
-        name: proposerName,
-        service: myService.title,
-      }),
-      type: 'swap_proposal',
-      referenceId: swap.id,
-    });
+    await logEvent(swap.id, proposerId, 'proposed', { note: swap.notes });
+
+    const me = await profileBasics(proposerId);
+    await notifySwap(target_user_id, 'swapProposal', {
+      name: me.full_name || req.user.full_name || 'Someone',
+      service: myService.title,
+    }, 'swap_proposal', swap.id);
 
     return res.status(201).json({ swap });
   } catch (err) {
-    console.error('POST /swap-requests error:', err);
-    return res.status(500).json({ error: 'Failed to create swap request.' });
+    return sendSwapError(res, err, 'Failed to create swap request.');
   }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /swap-requests/incoming
-// Proposals that other people sent TO me
+// GET /swap-requests/incoming   — swaps other people started with me
+// GET /swap-requests/outgoing   — swaps I started
+// Both include every status so the app can show active and past swaps.
 // ─────────────────────────────────────────────────────────────────────────────
-router.get('/incoming', authenticateToken, async (req, res) => {
+async function listSwaps(req, res, column) {
   const userId = req.user.id;
   try {
     const { data, error } = await supabaseAdmin
       .from('swap_requests')
-      .select(`
-        *,
-        proposer:profiles!proposer_id ( id, full_name, profile_picture_url ),
-        proposer_service:services!proposer_service_id ( id, title, image_urls, price ),
-        target_service:services!target_service_id ( id, title, image_urls, price ),
-        booking:bookings!booking_id ( status, client_confirmed, provider_confirmed ),
-        reverse_booking:bookings!reverse_booking_id ( status, client_confirmed, provider_confirmed )
-      `)
-      .eq('target_user_id', userId)
-      .in('status', ['pending', 'accepted'])
-      .order('created_at', { ascending: false });
-
+      .select(SWAP_SELECT)
+      .eq(column, userId)
+      .order('updated_at', { ascending: false })
+      .limit(100);
     if (error) throw error;
-    return res.json({ swaps: data || [] });
+    const rows = await tidySwaps(data || []);
+    return res.json({ swaps: rows.map((s) => viewFor(s, userId)) });
   } catch (err) {
-    console.error('GET /swap-requests/incoming error:', err);
-    return res.status(500).json({ error: 'Failed to fetch incoming swaps.' });
+    console.error(`GET /swap-requests (${column}) error:`, err.message);
+    return res.status(500).json({ error: 'Failed to fetch swaps.' });
+  }
+}
+router.get('/incoming', authenticateToken, (req, res) => listSwaps(req, res, 'target_user_id'));
+router.get('/outgoing', authenticateToken, (req, res) => listSwaps(req, res, 'proposer_id'));
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Wants list — skills someone is looking for. Easy to add/remove any time.
+// GET /swap-requests/wants          → mine
+// POST /swap-requests/wants         { label, category_id? }
+// DELETE /swap-requests/wants/:id
+// ─────────────────────────────────────────────────────────────────────────────
+async function wantsOf(userIds) {
+  if (!userIds.length) return {};
+  const { data } = await supabaseAdmin.from('swap_wants')
+    .select('id, user_id, label, category_id, created_at')
+    .in('user_id', userIds).order('created_at', { ascending: true });
+  const out = {};
+  for (const w of data || []) (out[w.user_id] ||= []).push(w);
+  return out;
+}
+
+router.get('/wants', authenticateToken, async (req, res) => {
+  try {
+    const map = await wantsOf([req.user.id]);
+    return res.json({ wants: map[req.user.id] || [] });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to load your wants.' });
   }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /swap-requests/outgoing
-// Proposals I sent to others
-// ─────────────────────────────────────────────────────────────────────────────
-router.get('/outgoing', authenticateToken, async (req, res) => {
-  const userId = req.user.id;
+router.post('/wants', authenticateToken, async (req, res) => {
+  const label = String(req.body?.label || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!label) return res.status(400).json({ error: 'Type what you are looking for.', code: 'empty' });
   try {
-    const { data, error } = await supabaseAdmin
-      .from('swap_requests')
-      .select(`
-        *,
-        target_user:profiles!target_user_id ( id, full_name, profile_picture_url ),
-        proposer_service:services!proposer_service_id ( id, title, image_urls, price ),
-        target_service:services!target_service_id ( id, title, image_urls, price ),
-        booking:bookings!booking_id ( status, client_confirmed, provider_confirmed ),
-        reverse_booking:bookings!reverse_booking_id ( status, client_confirmed, provider_confirmed )
-      `)
-      .eq('proposer_id', userId)
-      .order('created_at', { ascending: false });
-
-    if (error) throw error;
-    return res.json({ swaps: data || [] });
+    const { count } = await supabaseAdmin.from('swap_wants')
+      .select('id', { count: 'exact', head: true }).eq('user_id', req.user.id);
+    if ((count || 0) >= 20) return res.status(409).json({ error: 'You can keep up to 20 wants. Remove one first.', code: 'too_many' });
+    const { data, error } = await supabaseAdmin.from('swap_wants')
+      .insert({ user_id: req.user.id, label, category_id: req.body?.category_id ? String(req.body.category_id) : null })
+      .select().single();
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ error: 'Already on your list.', code: 'duplicate' });
+      throw error;
+    }
+    return res.status(201).json({ want: data });
   } catch (err) {
-    console.error('GET /swap-requests/outgoing error:', err);
-    return res.status(500).json({ error: 'Failed to fetch outgoing swaps.' });
+    console.error('POST /swap-requests/wants error:', err.message);
+    return res.status(500).json({ error: 'Failed to save.' });
+  }
+});
+
+// GET /swap-requests/wants/of/:userId — someone's wants (shown on their profile).
+router.get('/wants/of/:userId', authenticateToken, async (req, res) => {
+  try {
+    const map = await wantsOf([req.params.userId]);
+    return res.json({ wants: (map[req.params.userId] || []).map((w) => ({ id: w.id, label: w.label })) });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to load wants.' });
+  }
+});
+
+router.delete('/wants/:wantId', authenticateToken, async (req, res) => {
+  try {
+    await supabaseAdmin.from('swap_wants').delete().eq('id', req.params.wantId).eq('user_id', req.user.id);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to remove.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /swap-requests/available-services
-// Services from OTHER providers that have is_skill_swap_available = true.
-// Used in the Discover tab alongside posted swap proposals.
+// Services from OTHER providers open for swaps. Mutual matches come first:
+//   matches_my_wants   — it's something on my wants list
+//   wants_what_i_offer — its owner wants one of my services
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/available-services', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   try {
-    const { data, error } = await supabaseAdmin
-      .from('services')
-      .select(`
-        id, title, description, price, pricing_type, image_urls, category_id,
-        provider:profiles!provider_id ( id, full_name, profile_picture_url ),
-        category:service_categories!category_id ( id, name )
-      `)
-      .eq('is_skill_swap_available', true)
-      .eq('status', 'active')
-      .neq('provider_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(40);
-
+    const [{ data, error }, { data: mine }] = await Promise.all([
+      supabaseAdmin
+        .from('services')
+        .select(`
+          id, title, description, price, pricing_type, image_urls, category_id, location_text, average_rating, total_reviews,
+          provider:profiles!provider_id ( id, full_name, profile_picture_url ),
+          category:service_categories!category_id ( id, name )
+        `)
+        .eq('is_skill_swap_available', true)
+        .eq('status', 'active')
+        .neq('provider_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(60),
+      supabaseAdmin.from('services')
+        .select('id, title, category_id, category:service_categories!category_id ( id, name )')
+        .eq('provider_id', userId).eq('status', 'active'),
+    ]);
     if (error) throw error;
-    return res.json({ services: data || [] });
+
+    const providerIds = [...new Set((data || []).map((s) => s.provider?.id).filter(Boolean))];
+    const wants = await wantsOf([userId, ...providerIds]);
+    const myWants = wants[userId] || [];
+
+    const services = (data || []).map((s) => {
+      const theirWants = wants[s.provider?.id] || [];
+      const matches_my_wants = matchesWants(s, myWants);
+      const wants_what_i_offer = (mine || []).some((m) => matchesWants(m, theirWants));
+      return {
+        ...s,
+        provider_wants: theirWants.map((w) => w.label),
+        matches_my_wants,
+        wants_what_i_offer,
+        mutual_match: matches_my_wants && wants_what_i_offer,
+      };
+    });
+    const rank = (s) => (s.mutual_match ? 0 : s.matches_my_wants ? 1 : s.wants_what_i_offer ? 2 : 3);
+    services.sort((a, b) => rank(a) - rank(b));
+    return res.json({ services: services.slice(0, 40), my_wants: myWants });
   } catch (err) {
     console.error('GET /swap-requests/available-services error:', err);
     return res.status(500).json({ error: 'Failed to load swap-available services.' });
@@ -246,7 +397,6 @@ router.get('/available-services', authenticateToken, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /swap-requests/board
 // Public swap board – recent pending proposals with offer & want info
-// Used for the "Swap Board" discovery feed
 // ─────────────────────────────────────────────────────────────────────────────
 router.get('/board', authenticateToken, async (req, res) => {
   const userId = req.user.id;
@@ -260,7 +410,6 @@ router.get('/board', authenticateToken, async (req, res) => {
         proposer_service:services!proposer_service_id ( id, title, image_urls, price, description )
       `)
       .eq('status', 'pending')
-      // Proposals aimed at a specific person are private to the two of them.
       .is('target_user_id', null)
       .neq('proposer_id', userId)
       .order('created_at', { ascending: false })
@@ -275,206 +424,258 @@ router.get('/board', authenticateToken, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PUT /swap-requests/:id/counter
+// The person whose turn it is changes the terms; the other person answers next.
+// Body: any of proposer_/target_ service_id, time, place_type, place, minutes,
+//       plus note. kind: 'asked_instead' when asking for another of their services.
+// ─────────────────────────────────────────────────────────────────────────────
+router.put('/:id/counter', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  try {
+    const swap = await loadSwap(req.params.id);
+    if (!swap) throw new SwapError('Swap not found.', 'not_found', 404);
+    assertCanRespond(swap, userId);
+
+    const terms = cleanTerms(req.body);
+    await assertServices(swap, terms);
+    const changes = diffTerms(swap, terms);
+    const note = req.body?.note ? String(req.body.note).trim().slice(0, 1000) : null;
+    if (!Object.keys(changes).length && !note) {
+      throw new SwapError('Change something or add a message first.', 'no_changes');
+    }
+
+    const other = otherUserId(swap, userId);
+    const settings = await getSettings();
+    const update = { updated_at: new Date().toISOString(), turn_user_id: other, round: (swap.round || 1) + 1, expires_at: expiryFrom(new Date(), settings) };
+    for (const k of Object.keys(changes)) update[k] = terms[k];
+    if (update.target_time || update.proposer_time) {
+      update.scheduled_time = update.target_time || swap.target_time || update.proposer_time || swap.scheduled_time;
+    }
+
+    const { data: updated } = await supabaseAdmin.from('swap_requests')
+      .update(update).eq('id', swap.id).eq('status', 'pending').eq('round', swap.round || 1)
+      .select().maybeSingle();
+    if (!updated) throw new SwapError('This swap was just updated. Please refresh.', 'stale', 409);
+
+    const askedInstead = req.body?.kind === 'asked_instead' && (changes.target_service_id || changes.proposer_service_id);
+    await logEvent(swap.id, userId, askedInstead ? 'asked_instead' : 'countered', { changes, note });
+
+    const me = await profileBasics(userId);
+    if (askedInstead) {
+      const wantedId = (roleOf(swap, userId) === 'target') ? terms.proposer_service_id : terms.target_service_id;
+      const { data: svc } = await supabaseAdmin.from('services').select('title').eq('id', wantedId || '').maybeSingle();
+      await notifySwap(other, 'swapAskedInstead', { name: me.full_name || 'Someone', service: svc?.title || '' }, 'swap_countered', swap.id);
+    } else {
+      await notifySwap(other, 'swapCountered', { name: me.full_name || 'Someone' }, 'swap_countered', swap.id);
+    }
+
+    return res.json({ swap: viewFor(updated, userId) });
+  } catch (err) {
+    return sendSwapError(res, err, 'Failed to send your counter offer.');
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // PUT /swap-requests/:id/accept
-// Target accepts the proposal → creates a $0 booking on the proposer's service
+// The person whose turn it is agrees. Two free bookings are created, one per
+// half, each with its own time and place.
 // ─────────────────────────────────────────────────────────────────────────────
 router.put('/:id/accept', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   const { id: swapId } = req.params;
-  const { target_service_id, scheduled_time } = req.body;
 
   try {
-    const { data: swap, error: fetchErr } = await supabaseAdmin
-      .from('swap_requests')
-      .select('*')
-      .eq('id', swapId)
-      .eq('target_user_id', userId)
-      .eq('status', 'pending')
-      .single();
+    const swap = await loadSwap(swapId);
+    if (!swap) throw new SwapError('Swap request not found or already processed.', 'not_found', 404);
+    assertCanRespond(swap, userId);
 
-    if (fetchErr || !swap) {
-      return res.status(404).json({ error: 'Swap request not found or already processed.' });
+    // The target may still pick which of their services they give.
+    let targetServiceId = swap.target_service_id;
+    if (!targetServiceId && req.body?.target_service_id && roleOf(swap, userId) === 'target') {
+      await assertServices(swap, { target_service_id: req.body.target_service_id });
+      targetServiceId = String(req.body.target_service_id);
+    }
+    if (!targetServiceId) {
+      throw new SwapError('Pick which of your services you will give in return.', 'needs_target_service');
     }
 
-    const finalScheduledTime = scheduled_time || swap.scheduled_time || new Date().toISOString();
+    // Times: fall back to the other half's time, then the legacy one.
+    const fallback = req.body?.scheduled_time || swap.scheduled_time || null;
+    const proposerTime = swap.proposer_time || swap.target_time || fallback;
+    const targetTime = swap.target_time || swap.proposer_time || fallback;
+    if (!proposerTime || !targetTime) {
+      throw new SwapError('Agree on a time for each session first (send a counter offer with times).', 'needs_time');
+    }
+    const now = Date.now();
+    if (new Date(proposerTime).getTime() < now - 5 * 60 * 1000 || new Date(targetTime).getTime() < now - 5 * 60 * 1000) {
+      throw new SwapError('One of the session times has passed. Suggest a new time with a counter offer.', 'time_in_past', 409);
+    }
 
-    // Create a $0 booking on the proposer's service (client = target, provider = proposer)
-    const { data: booking, error: bookingErr } = await supabaseAdmin
-      .from('bookings')
-      .insert({
-        service_id:       swap.proposer_service_id,
-        client_id:        userId,
-        provider_id:      swap.proposer_id,
-        scheduled_time:   finalScheduledTime,
-        total_price:      0,
-        payment_method:   'direct',
-        location_details: `Skill Swap`,
-        service_type:     swap.service_type || 'Default',
-        status:           BOOKING_STATUS.BOOKED,
-        comments:         swap.notes || 'Skill Swap',
-      })
-      .select()
-      .single();
+    const [proposer, target] = await Promise.all([profileBasics(swap.proposer_id), profileBasics(swap.target_user_id)]);
 
-    if (bookingErr) throw bookingErr;
+    // Claim the swap first so two taps can't both create bookings.
+    const { data: claimed } = await supabaseAdmin.from('swap_requests')
+      .update({ status: 'accepted', target_service_id: targetServiceId, updated_at: new Date().toISOString(), turn_user_id: null })
+      .eq('id', swapId).eq('status', 'pending').eq('round', swap.round || 1)
+      .select().maybeSingle();
+    if (!claimed) throw new SwapError('This swap was just updated. Please refresh.', 'stale', 409);
 
-    // Send a system message into the new booking chat
-    await supabaseAdmin.from('messages').insert({
-      booking_id: booking.id,
-      sender_id: null,
-      content: `🤝 Skill Swap accepted! This is a $0 swap booking. Both parties are committed.`,
-      type: 'system',
+    const half = (serviceId, clientId, providerId, when, placeType, place, providerName, clientName) => ({
+      service_id: serviceId,
+      client_id: clientId,
+      provider_id: providerId,
+      scheduled_time: new Date(when).toISOString(),
+      total_price: 0,
+      payment_method: 'direct',
+      location_details: `Skill Swap · ${placeLabel(placeType, place, { providerName, clientName })}`.slice(0, 300),
+      service_type: swap.service_type || 'Default',
+      status: BOOKING_STATUS.BOOKED,
+      comments: swap.notes || 'Skill Swap',
     });
 
-    // The other half of the swap: the proposer receives the accepter's service.
-    // Only when a real service of the accepter's is known (a category alone can't be booked).
-    const returnServiceId = target_service_id || swap.target_service_id || null;
-    let reverseBooking = null;
-    if (returnServiceId) {
-      const { data: returnService } = await supabaseAdmin
-        .from('services')
-        .select('id, provider_id')
-        .eq('id', returnServiceId)
-        .maybeSingle();
-      if (returnService && returnService.provider_id === userId) {
-        const { data: rb, error: rbErr } = await supabaseAdmin
-          .from('bookings')
-          .insert({
-            service_id:       returnServiceId,
-            client_id:        swap.proposer_id,
-            provider_id:      userId,
-            scheduled_time:   finalScheduledTime,
-            total_price:      0,
-            payment_method:   'direct',
-            location_details: 'Skill Swap',
-            service_type:     swap.service_type || 'Default',
-            status:           BOOKING_STATUS.BOOKED,
-            comments:         swap.notes || 'Skill Swap',
-          })
-          .select()
-          .single();
-        if (rbErr) {
-          console.error('Swap reverse booking failed:', rbErr.message);
-        } else {
-          reverseBooking = rb;
-          await supabaseAdmin.from('messages').insert({
-            booking_id: rb.id,
-            sender_id: null,
-            content: `🤝 Skill Swap accepted! This is a $0 swap booking. Both parties are committed.`,
-            type: 'system',
-          });
-        }
-      }
+    let booking;
+    let reverseBooking;
+    try {
+      // Proposer's half: proposer gives, target receives.
+      const { data: b1, error: e1 } = await supabaseAdmin.from('bookings')
+        .insert(half(swap.proposer_service_id, swap.target_user_id, swap.proposer_id, proposerTime,
+          swap.proposer_place_type, swap.proposer_place, proposer.full_name, target.full_name))
+        .select().single();
+      if (e1) throw e1;
+      booking = b1;
+      // Target's half: target gives, proposer receives.
+      const { data: b2, error: e2 } = await supabaseAdmin.from('bookings')
+        .insert(half(targetServiceId, swap.proposer_id, swap.target_user_id, targetTime,
+          swap.target_place_type, swap.target_place, target.full_name, proposer.full_name))
+        .select().single();
+      if (e2) throw e2;
+      reverseBooking = b2;
+    } catch (err) {
+      // Roll back so the swap can be answered again.
+      const made = [booking?.id].filter(Boolean);
+      if (made.length) await supabaseAdmin.from('bookings').delete().in('id', made);
+      await supabaseAdmin.from('swap_requests').update({ status: 'pending', turn_user_id: swap.turn_user_id || swap.target_user_id }).eq('id', swapId);
+      throw err;
     }
 
-    // Update swap record (conditional, so two simultaneous accepts can't both win)
-    const { data: updatedSwap, error: updateErr } = await supabaseAdmin
-      .from('swap_requests')
+    const msg = '🤝 Skill Swap agreed! This session is free — you are swapping skills. Use this chat to sort out the details.';
+    await supabaseAdmin.from('messages').insert([
+      { booking_id: booking.id, sender_id: null, content: msg, type: 'system' },
+      { booking_id: reverseBooking.id, sender_id: null, content: msg, type: 'system' },
+    ]);
+
+    const { data: updatedSwap } = await supabaseAdmin.from('swap_requests')
       .update({
-        status:             'accepted',
-        target_service_id:  returnServiceId,
-        booking_id:         booking.id,
-        reverse_booking_id: reverseBooking?.id || null,
-        scheduled_time:     finalScheduledTime,
-        updated_at:         new Date().toISOString(),
+        booking_id: booking.id,
+        reverse_booking_id: reverseBooking.id,
+        proposer_time: new Date(proposerTime).toISOString(),
+        target_time: new Date(targetTime).toISOString(),
+        scheduled_time: new Date(targetTime).toISOString(),
       })
-      .eq('id', swapId)
-      .eq('status', 'pending')
-      .select()
-      .maybeSingle();
+      .eq('id', swapId).select().maybeSingle();
 
-    if (updateErr || !updatedSwap) {
-      const extra = [booking.id, reverseBooking?.id].filter(Boolean);
-      await supabaseAdmin.from('messages').delete().in('booking_id', extra);
-      await supabaseAdmin.from('bookings').delete().in('id', extra);
-      if (updateErr) throw updateErr;
-      return res.status(404).json({ error: 'Swap request not found or already processed.' });
-    }
+    await logEvent(swapId, userId, 'accepted');
+    await notifySwap(otherUserId(swap, userId), 'swapAccepted', {}, 'swap_accepted', swapId);
 
-    const { data: proposerProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('language')
-      .eq('id', swap.proposer_id)
-      .maybeSingle();
-    const proposerLang = getUserLang(proposerProfile);
-
-    await notifyUser({
-      userId: swap.proposer_id,
-      title: t('notifications.swapAccepted.title', proposerLang),
-      message: t('notifications.swapAccepted.message', proposerLang),
-      type: 'swap_accepted',
-      referenceId: swapId,
-    });
-
-    return res.json({ swap: updatedSwap, booking, reverse_booking: reverseBooking });
+    return res.json({ swap: viewFor(updatedSwap || claimed, userId), booking, reverse_booking: reverseBooking });
   } catch (err) {
-    console.error('PUT /swap-requests/:id/accept error:', err);
-    return res.status(500).json({ error: 'Failed to accept swap.' });
+    return sendSwapError(res, err, 'Failed to accept swap.');
   }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PUT /swap-requests/:id/decline
+// PUT /swap-requests/:id/decline   { reason? }
+// The person whose turn it is says no.
 // ─────────────────────────────────────────────────────────────────────────────
 router.put('/:id/decline', authenticateToken, async (req, res) => {
   const userId = req.user.id;
-  const { id: swapId } = req.params;
   try {
-    const { data: swap } = await supabaseAdmin
-      .from('swap_requests')
-      .select('*')
-      .eq('id', swapId)
-      .eq('target_user_id', userId)
-      .eq('status', 'pending')
-      .single();
+    const swap = await loadSwap(req.params.id);
+    if (!swap) throw new SwapError('Swap not found.', 'not_found', 404);
+    assertCanRespond(swap, userId);
+    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
 
-    if (!swap) return res.status(404).json({ error: 'Swap not found.' });
+    const { data: updated } = await supabaseAdmin.from('swap_requests')
+      .update({ status: 'declined', decline_reason: reason, turn_user_id: null, updated_at: new Date().toISOString() })
+      .eq('id', swap.id).eq('status', 'pending').select().maybeSingle();
+    if (!updated) throw new SwapError('This swap was just updated. Please refresh.', 'stale', 409);
 
-    await supabaseAdmin
-      .from('swap_requests')
-      .update({ status: 'declined', updated_at: new Date().toISOString() })
-      .eq('id', swapId);
-
-    const { data: proposerProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('language')
-      .eq('id', swap.proposer_id)
-      .maybeSingle();
-    const proposerLang = getUserLang(proposerProfile);
-
-    await notifyUser({
-      userId: swap.proposer_id,
-      title: t('notifications.swapDeclined.title', proposerLang),
-      message: t('notifications.swapDeclined.message', proposerLang),
-      type: 'swap_declined',
-      referenceId: swapId,
-    });
-
-    return res.json({ message: 'Swap declined.' });
+    await logEvent(swap.id, userId, 'declined', { note: reason });
+    await notifySwap(otherUserId(swap, userId), 'swapDeclined', {}, 'swap_declined', swap.id);
+    return res.json({ message: 'Swap declined.', swap: viewFor(updated, userId) });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to decline swap.' });
+    return sendSwapError(res, err, 'Failed to decline swap.');
   }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PUT /swap-requests/:id/cancel
-// Proposer cancels their own pending proposal
+// PUT /swap-requests/:id/cancel   { reason? }
+// Either person can cancel at any time before the swap is done. Sessions not
+// yet finished are cancelled with it.
 // ─────────────────────────────────────────────────────────────────────────────
 router.put('/:id/cancel', authenticateToken, async (req, res) => {
   const userId = req.user.id;
-  const { id: swapId } = req.params;
   try {
-    const { error } = await supabaseAdmin
-      .from('swap_requests')
-      .update({ status: 'cancelled', updated_at: new Date().toISOString() })
-      .eq('id', swapId)
-      .eq('proposer_id', userId)
-      .in('status', ['pending']);
+    const swap = await loadSwap(req.params.id);
+    if (!swap || !roleOf(swap, userId)) throw new SwapError('Swap not found.', 'not_found', 404);
+    if (!['pending', 'accepted'].includes(swap.status)) {
+      throw new SwapError(`This swap is already ${swap.status}.`, 'not_cancellable', 409);
+    }
+    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    const now = new Date().toISOString();
 
-    if (error) throw error;
-    return res.json({ message: 'Swap cancelled.' });
+    const { data: updated } = await supabaseAdmin.from('swap_requests')
+      .update({ status: 'cancelled', cancelled_by: userId, cancel_reason: reason, turn_user_id: null, updated_at: now })
+      .eq('id', swap.id).eq('status', swap.status).select().maybeSingle();
+    if (!updated) throw new SwapError('This swap was just updated. Please refresh.', 'stale', 409);
+
+    // Cancel sessions that haven't happened yet (free bookings: no money moves).
+    const bookingIds = [swap.booking_id, swap.reverse_booking_id].filter(Boolean);
+    if (bookingIds.length) {
+      const { data: open } = await supabaseAdmin.from('bookings')
+        .select('id, client_id').in('id', bookingIds)
+        .in('status', [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED]);
+      for (const b of open || []) {
+        await supabaseAdmin.from('bookings').update({ status: BOOKING_STATUS.CANCELLED, updated_at: now }).eq('id', b.id);
+        await supabaseAdmin.from('bookings')
+          .update({ cancelled_at: now, cancelled_by: b.client_id === userId ? 'client' : 'provider' }).eq('id', b.id);
+        await supabaseAdmin.from('messages').insert({
+          booking_id: b.id, sender_id: null, type: 'system',
+          content: `❌ This skill swap was cancelled${reason ? `: "${reason}"` : '.'}`,
+        });
+      }
+    }
+
+    await logEvent(swap.id, userId, 'cancelled', { note: reason });
+    const me = await profileBasics(userId);
+    await notifySwap(otherUserId(swap, userId), 'swapCancelled', { name: me.full_name || 'Someone' }, 'swap_cancelled', swap.id);
+    return res.json({ message: 'Swap cancelled.', swap: viewFor(updated, userId) });
   } catch (err) {
-    return res.status(500).json({ error: 'Failed to cancel swap.' });
+    return sendSwapError(res, err, 'Failed to cancel swap.');
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /swap-requests/:id/note   { note }
+// A quick message on the swap's timeline (questions before agreeing).
+// ─────────────────────────────────────────────────────────────────────────────
+router.post('/:id/note', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  try {
+    const swap = await loadSwap(req.params.id);
+    if (!swap || !roleOf(swap, userId)) throw new SwapError('Swap not found.', 'not_found', 404);
+    if (!['pending', 'accepted'].includes(swap.status)) throw new SwapError('This swap is closed.', 'closed', 409);
+    const note = String(req.body?.note || '').trim().slice(0, 1000);
+    if (!note) throw new SwapError('Write a message first.', 'empty');
+
+    await logEvent(swap.id, userId, 'note', { note });
+    await supabaseAdmin.from('swap_requests').update({ updated_at: new Date().toISOString() }).eq('id', swap.id);
+    const me = await profileBasics(userId);
+    await notifySwap(otherUserId(swap, userId), 'swapNote',
+      { name: me.full_name || 'Someone', note: note.length > 120 ? `${note.slice(0, 117)}…` : note }, 'swap_note', swap.id);
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    return sendSwapError(res, err, 'Failed to send your message.');
   }
 });
 
@@ -569,32 +770,74 @@ The "reason" field is the only human-readable text — write it in the user's la
   }
 });
 
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /swap-requests/:id
-// Fetch a single swap request by ID (for deep-link or chat context)
+// Everything the swap screen needs: both people (rating, swaps done, wants),
+// both services, both halves, the timeline, and each side's services for
+// counter offers ("can you offer this instead?").
 // ─────────────────────────────────────────────────────────────────────────────
+async function personCard(userId) {
+  const [{ data: p }, { data: services }, { count: swapsDone }] = await Promise.all([
+    supabaseAdmin.from('profiles')
+      .select('id, full_name, profile_picture_url, bio, job_title, created_at, last_active_at, phone_verified_at')
+      .eq('id', userId).maybeSingle(),
+    supabaseAdmin.from('services')
+      .select('id, title, image_urls, price, description, category_id, location_text, average_rating, total_reviews, is_skill_swap_available')
+      .eq('provider_id', userId).eq('status', 'active').order('created_at', { ascending: false }).limit(30),
+    supabaseAdmin.from('swap_requests')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'completed')
+      .or(`proposer_id.eq.${userId},target_user_id.eq.${userId}`),
+  ]);
+  const rated = (services || []).filter((s) => Number(s.total_reviews) > 0);
+  const reviews = rated.reduce((n, s) => n + Number(s.total_reviews || 0), 0);
+  const rating = reviews
+    ? rated.reduce((sum, s) => sum + Number(s.average_rating || 0) * Number(s.total_reviews || 0), 0) / reviews
+    : null;
+  return {
+    ...(p || { id: userId }),
+    rating: rating ? Math.round(rating * 10) / 10 : null,
+    reviews,
+    swaps_completed: swapsDone || 0,
+    services: services || [],
+  };
+}
+
 router.get('/:id', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   const { id: swapId } = req.params;
   try {
-    const { data: swap, error } = await supabaseAdmin
+    const { data: row, error } = await supabaseAdmin
       .from('swap_requests')
-      .select(`
-        *,
-        proposer:profiles!proposer_id ( id, full_name, profile_picture_url ),
-        target_user:profiles!target_user_id ( id, full_name, profile_picture_url ),
-        proposer_service:services!proposer_service_id ( id, title, image_urls, price, description ),
-        target_service:services!target_service_id ( id, title, image_urls, price ),
-        booking:bookings!booking_id ( status, client_confirmed, provider_confirmed ),
-        reverse_booking:bookings!reverse_booking_id ( status, client_confirmed, provider_confirmed )
-      `)
+      .select(SWAP_SELECT)
       .eq('id', swapId)
       .or(`proposer_id.eq.${userId},target_user_id.eq.${userId}`)
-      .single();
+      .maybeSingle();
+    if (error || !row) return res.status(404).json({ error: 'Swap request not found.' });
 
-    if (error || !swap) return res.status(404).json({ error: 'Swap request not found.' });
-    return res.json({ swap });
+    const [swap] = await tidySwaps([row]);
+    const [proposer, target, wants, { data: events }] = await Promise.all([
+      personCard(swap.proposer_id),
+      personCard(swap.target_user_id),
+      wantsOf([swap.proposer_id, swap.target_user_id]),
+      supabaseAdmin.from('swap_events')
+        .select('id, actor_id, kind, changes, note, created_at')
+        .eq('swap_id', swap.id).order('created_at', { ascending: true }).limit(200),
+    ]);
+    proposer.wants = (wants[swap.proposer_id] || []).map((w) => w.label);
+    target.wants = (wants[swap.target_user_id] || []).map((w) => w.label);
+
+    return res.json({
+      swap: {
+        ...viewFor(swap, userId),
+        proposer_card: proposer,
+        target_card: target,
+        events: events || [],
+      },
+    });
   } catch (err) {
+    console.error('GET /swap-requests/:id error:', err.message);
     return res.status(500).json({ error: 'Failed to fetch swap request.' });
   }
 });
