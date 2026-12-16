@@ -17,6 +17,7 @@ const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { notifyAdmins } = require('../services/notificationService');
 const { afterResponse } = require('../utils/background');
+const { cleanAttribution, cleanPhId, missingColumn } = require('../utils/attribution');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LANGS = ['en', 'ka', 'ru'];
@@ -95,7 +96,10 @@ router.post('/requests', async (req, res) => {
   if (error) return res.status(400).json({ error, code });
 
   try {
-    const { error: dbError } = await supabaseAdmin.from('website_requests').insert(row);
+    // Where they came from + their website visitor id (20261220_growth_tracking.sql).
+    const tracking = { ph_id: cleanPhId(b.ph_id), attribution: cleanAttribution(b.attribution), ...(b.internal === true && { is_test: true }) };
+    let { error: dbError } = await supabaseAdmin.from('website_requests').insert({ ...row, ...tracking });
+    if (missingColumn(dbError)) ({ error: dbError } = await supabaseAdmin.from('website_requests').insert(row));
     if (dbError) throw dbError;
 
     if (kind === 'provider') {

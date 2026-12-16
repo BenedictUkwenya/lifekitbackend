@@ -47,8 +47,6 @@ const allowedOrigins = [
   'https://lifekithub.com',
   'https://www.lifekithub.com',
   'https://admin.lifekithub.com',
-  // Test link for the new website (provider-web branch new-website), so its forms work before it goes live.
-  'https://lifekit-git-new-website-ukwenya-benedicts-projects.vercel.app',
   'http://localhost:5173',
   'http://localhost:5174'
 ];
@@ -98,6 +96,7 @@ app.use('/account', accountRoutes);
 app.use('/provider', providerComplianceRoutes); // documents, agreement, payout account, statement
 app.use('/storage', storageRoutes);
 app.use('/wallet', walletRoutes);
+app.use('/admin/growth', require('./src/routes/adminGrowthRoutes')); // recruiting + monitoring (PostHog + leads), before /admin
 app.use('/admin', adminRoutes); // <--- Ensure Admin routes are registered
 app.use('/support', supportRoutes);
 app.use('/events', eventRoutes);

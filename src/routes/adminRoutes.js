@@ -247,7 +247,7 @@ router.get('/stats', async (req, res) => {
       supabaseAdmin.from('transactions').select('amount').eq('type', 'payment').eq('status', 'success'),
       supabaseAdmin.from('bookings').select('*', { count: 'exact', head: true }),
       supabaseAdmin.from('services').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
-      supabaseAdmin.from('profiles').select('*', { count: 'exact', head: true })
+      supabaseAdmin.from('profiles').select('*', { count: 'exact', head: true }).eq('is_test', false)
     ]);
 
     const totalMoney = revenue.data?.reduce((acc, curr) => acc + Math.abs(Number(curr.amount)), 0) || 0;
@@ -270,7 +270,7 @@ router.get('/overview', async (req, res) => {
     const [revenue, bookings, users, pendingServices, disputes, tickets, reports, requests, confirmed] = await Promise.all([
       supabaseAdmin.from('transactions').select('amount').eq('type', 'payment').eq('status', 'success'),
       supabaseAdmin.from('bookings').select('*', head),
-      supabaseAdmin.from('profiles').select('*', head),
+      supabaseAdmin.from('profiles').select('*', head).eq('is_test', false), // real people only
       // New listings and edits to live listings both wait for review.
       supabaseAdmin.from('services').select('*', head).or('status.eq.pending,pending_changes.not.is.null'),
       supabaseAdmin.from('bookings').select('*', head).eq('status', 'disputed'),

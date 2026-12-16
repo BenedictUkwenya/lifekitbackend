@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
+const { cleanAttribution, cleanPhId } = require('../utils/attribution');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LANGS = ['en', 'ka', 'ru'];
@@ -50,6 +51,9 @@ router.post('/', async (req, res) => {
     interests: pickInterests(b.interests),
     referred_by: REF_RE.test(String(b.ref || '')) ? String(b.ref).toLowerCase() : null,
   };
+  // Where they came from + their website visitor id (20261220_growth_tracking.sql).
+  // internal: sent by the team's own browsers (?lk_internal=1), kept out of the numbers.
+  let tracking = { ph_id: cleanPhId(b.ph_id), attribution: cleanAttribution(b.attribution), ...(b.internal === true && { is_test: true }) };
 
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -57,9 +61,10 @@ router.post('/', async (req, res) => {
       const ref_code = newRefCode();
       const { error } = await supabaseAdmin
         .from('waitlist')
-        .insert({ ...basic, ...extra, ref_code, edit_token: hashToken(token) });
+        .insert({ ...basic, ...extra, ...tracking, ref_code, edit_token: hashToken(token) });
       if (!error) return res.status(201).json({ message: ON_LIST, token, ref_code });
 
+      if (missingColumn(error) && Object.keys(tracking).length) { tracking = {}; continue; }
       if (missingColumn(error)) {
         const { error: e2 } = await supabaseAdmin.from('waitlist').insert(basic);
         if (e2 && e2.code !== '23505') throw e2;
