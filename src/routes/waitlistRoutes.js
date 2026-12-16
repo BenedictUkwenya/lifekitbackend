@@ -4,7 +4,7 @@
 //
 //   POST /waitlist          { email, role?, lang?, source?, ref?, interests? }
 //                           → 201 { message, token, ref_code } for a new sign-up,
-//                             201 { message } if the email is already on the list
+//                             200 { message, already: true, ref_code } if the email is already on the list
 //   POST /waitlist/profile  { email, token, place?, user_type?, pref_lang?, interests?, challenge? }
 //                           the optional questionnaire, authorised by the one-time token
 //
@@ -34,6 +34,15 @@ const newRefCode = () => Array.from({ length: 6 }, () => CODE_CHARS[crypto.rando
 // The table doesn't have the new columns yet (migration not run).
 const missingColumn = (e) => e && (e.code === 'PGRST204' || e.code === '42703');
 const ON_LIST = "You're on the list!";
+const ALREADY = "You're already on the list.";
+
+// The email is already on the list: say so and give back their own share link.
+// No token, so nobody can edit someone else's answers (the form limiter stops scanning).
+async function alreadyOnList(res, email) {
+  const { data } = await supabaseAdmin.from('waitlist').select('ref_code').eq('email', email).limit(1);
+  const ref_code = data?.[0]?.ref_code || undefined;
+  return res.status(200).json({ message: ALREADY, already: true, ...(ref_code && { ref_code }) });
+}
 
 router.post('/', async (req, res) => {
   const b = req.body || {};
@@ -68,12 +77,13 @@ router.post('/', async (req, res) => {
       if (missingColumn(error)) {
         const { error: e2 } = await supabaseAdmin.from('waitlist').insert(basic);
         if (e2 && e2.code !== '23505') throw e2;
+        if (e2) return alreadyOnList(res, email);
         return res.status(201).json({ message: ON_LIST });
       }
       if (error.code !== '23505') throw error;
       // A clash on the referral code: try another one. Otherwise the email is already
       // on the list: same answer, no token, so nobody learns who signed up or edits their answers.
-      if (!/ref_code/.test(`${error.message} ${error.details || ''}`)) return res.status(201).json({ message: ON_LIST });
+      if (!/ref_code/.test(`${error.message} ${error.details || ''}`)) return alreadyOnList(res, email);
     }
     throw new Error('could not allocate a referral code');
   } catch (error) {

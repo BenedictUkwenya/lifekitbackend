@@ -40,7 +40,7 @@ function table(name) {
     }
     const hit = rows.filter((r) => q.filters.every((f) => f(r)));
     if (q.op === 'update') hit.forEach((r) => Object.assign(r, q.patch));
-    return { data: hit.map((r) => ({ id: r.id })), error: null };
+    return { data: q.op ? hit.map((r) => ({ id: r.id })) : hit, error: null };
   };
   const api = {
     insert: (x) => { q.op = 'insert'; q.rows = Array.isArray(x) ? x : [x]; return api; },
@@ -48,6 +48,7 @@ function table(name) {
     select: () => api,
     eq: (k, v) => { q.filters.push((r) => r[k] === v); return api; },
     gte: (k, v) => { q.filters.push((r) => r[k] >= v); return api; },
+    limit: () => api,
     then: (ok, no) => Promise.resolve().then(run).then(ok, no),
   };
   return api;
@@ -97,11 +98,13 @@ test('waitlist: new sign-up gets a one-time token and a share code', async () =>
   assert.equal(row.edit_token, sha(r.body.token)); // only the hash is stored
 });
 
-test('waitlist: an email already on the list gets the same answer, without a token', async () => {
+test('waitlist: an email already on the list is told so and gets its share code back, without a token', async () => {
   reset();
-  await post('/waitlist', { email: 'a@example.com' });
+  const first = await post('/waitlist', { email: 'a@example.com' });
   const again = await post('/waitlist', { email: 'A@example.com' });
-  assert.equal(again.status, 201);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.already, true);
+  assert.equal(again.body.ref_code, first.body.ref_code);
   assert.equal(again.body.token, undefined);
   assert.equal(db.waitlist.length, 1);
 });
