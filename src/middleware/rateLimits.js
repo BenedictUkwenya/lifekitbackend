@@ -28,6 +28,15 @@ const emailLimiter = rateLimit({
   message: { error: 'Too many codes requested. Please wait a few minutes and try again.' },
 });
 
+// Public website forms (waitlist, requests, contact): per IP + email address.
+const formLimiter = rateLimit({
+  ...base,
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  keyGenerator: (req) => `${req.ip}|${String(req.body?.email || '').toLowerCase().trim()}`,
+  message: { error: 'Too many requests. Please wait a few minutes and try again.' },
+});
+
 // Paid AI calls: per signed-in user (token), falling back to IP.
 const aiLimiter = rateLimit({
   ...base,
@@ -40,4 +49,4 @@ const aiLimiter = rateLimit({
   message: { error: 'You are sending messages too quickly. Please wait a moment.' },
 });
 
-module.exports = { globalLimiter, authLimiter, emailLimiter, aiLimiter };
+module.exports = { globalLimiter, authLimiter, emailLimiter, formLimiter, aiLimiter };

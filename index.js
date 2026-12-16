@@ -2,7 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors'); // Make sure this is installed
 const helmet = require('helmet');
-const { globalLimiter, authLimiter, aiLimiter } = require('./src/middleware/rateLimits');
+const { globalLimiter, authLimiter, formLimiter, aiLimiter } = require('./src/middleware/rateLimits');
 
 // Import route modules
 const authRoutes = require('./src/routes/authRoutes');
@@ -47,6 +47,8 @@ const allowedOrigins = [
   'https://lifekithub.com',
   'https://www.lifekithub.com',
   'https://admin.lifekithub.com',
+  // Test link for the new website (provider-web branch new-website), so its forms work before it goes live.
+  'https://lifekit-git-new-website-ukwenya-benedicts-projects.vercel.app',
   'http://localhost:5173',
   'http://localhost:5174'
 ];
@@ -109,7 +111,8 @@ app.use('/ai', aiLimiter, aiRoutes);
 app.use('/swap-requests', swapRoutes);
 app.use('/cron', cronRoutes);
 app.use('/push', pushRoutes);
-app.use('/waitlist', waitlistRoutes);
+app.use('/waitlist', formLimiter, waitlistRoutes); // website waitlist + its optional questionnaire
+app.use('/website', formLimiter, require('./src/routes/websiteRoutes')); // website forms: provider interest, contact, service/city requests
 app.use('/public', publicRoutes); // crawlable services directory (proxied by the website)
 app.use('/payment-details', paymentDetailsRoutes); // how providers accept direct payment
 app.use('/payments', require('./src/routes/paymentRoutes')); // Flitt card payments: callback, return page, checkout status
