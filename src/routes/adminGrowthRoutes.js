@@ -116,8 +116,8 @@ async function signupStats(days, includeTest) {
   const since = new Date(Date.now() - days * DAY).toISOString();
   const real = (qb) => (includeTest ? qb : qb.eq('is_test', false));
   const [wl, req, users, wlAll, provAll] = await Promise.all([
-    real(supabaseAdmin.from('waitlist').select('created_at, attribution, source, referred_by').gte('created_at', since)),
-    real(supabaseAdmin.from('website_requests').select('created_at, kind, attribution, source').gte('created_at', since)),
+    real(supabaseAdmin.from('waitlist').select('id, email, created_at, attribution, source, referred_by, ph_id, lang').gte('created_at', since)),
+    real(supabaseAdmin.from('website_requests').select('id, email, name, created_at, kind, category, city, attribution, source, ph_id, lang').gte('created_at', since)),
     real(supabaseAdmin.from('profiles').select('created_at, is_service_provider').gte('created_at', since)),
     real(supabaseAdmin.from('waitlist').select('*', { count: 'exact', head: true })),
     real(supabaseAdmin.from('website_requests').select('*', { count: 'exact', head: true }).eq('kind', 'provider')),
@@ -140,7 +140,14 @@ async function signupStats(days, includeTest) {
   const referrals = {};
   for (const r of waitlist) if (r.referred_by) referrals[r.referred_by] = (referrals[r.referred_by] || 0) + 1;
 
+  // Newest sign-ups with their emails, so the team knows exactly who joined.
+  const recent = [
+    ...waitlist.map((r) => ({ type: 'waitlist', id: r.id, email: r.email, name: null, detail: null, created_at: r.created_at, ph_id: r.ph_id, lang: r.lang, attribution: r.attribution, source: r.source })),
+    ...(req.data || []).map((r) => ({ type: r.kind, id: r.id, email: r.email, name: r.name, detail: [r.category, r.city].filter(Boolean).join(' · ') || null, created_at: r.created_at, ph_id: r.ph_id, lang: r.lang, attribution: r.attribution, source: r.source })),
+  ].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 25);
+
   return {
+    recent,
     totals: {
       waitlist: waitlist.length,
       providers: providers.length,
@@ -179,6 +186,7 @@ router.get('/overview', async (req, res) => {
       daily,
       totals: { ...db.totals, ...(web?.totals?.[0] || {}) },
       signupSources: db.signupSources,
+      recent: db.recent,
       topReferrers: db.topReferrers,
       web: web && {
         funnel: web.funnel?.[0] || null,
@@ -210,12 +218,26 @@ router.get('/live', async (req, res) => {
         properties.$device_type AS device, properties.lang AS lang
       FROM events WHERE timestamp > now() - INTERVAL 2 DAY AND ${REAL}
         AND event NOT IN ('$pageleave', '$web_vitals', '$set', '$identify', '$feature_flag_called', '$rageclick', '$dead_click')
-      ORDER BY timestamp DESC LIMIT 80`);
-    res.json({ posthog: true, events });
+      ORDER BY timestamp DESC LIMIT 80`, {}, { cacheMs: 15000 });
+    res.json({ posthog: true, events: await withPeople(events) });
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
 });
+
+/** Adds the email/name of visitors who filled in a form (matched on their PostHog id). */
+async function withPeople(events) {
+  const ids = [...new Set(events.map((e) => e.distinct_id).filter(Boolean))];
+  if (!ids.length) return events;
+  const [wl, req] = await Promise.all([
+    supabaseAdmin.from('waitlist').select('email, ph_id').in('ph_id', ids),
+    supabaseAdmin.from('website_requests').select('email, name, kind, ph_id').in('ph_id', ids),
+  ]);
+  const who = {};
+  for (const r of wl.data || []) who[r.ph_id] = { email: r.email, kind: 'waitlist' };
+  for (const r of req.data || []) who[r.ph_id] = { email: r.email, name: r.name, kind: r.kind };
+  return events.map((e) => (who[e.distinct_id] ? { ...e, person: who[e.distinct_id] } : e));
+}
 
 // One visitor's website journey (their PostHog id is stored on the lead).
 router.get('/journey', async (req, res) => {
