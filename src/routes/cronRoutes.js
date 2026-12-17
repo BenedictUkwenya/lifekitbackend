@@ -23,6 +23,8 @@ const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
 const { captureDueCardBookings } = require('../services/paymentGateway');
 const { syncStaleCheckouts } = require('../services/cardCheckout');
+const { runSwapCron } = require('../services/swapLifecycle');
+const { remindUpcomingSessions, remindPendingRequests, expireStaleRequests } = require('../services/bookingLifecycle');
 const {
   buildDailyPayouts, runCertificateChecks, submitBatchToBank, checkBankPayouts,
 } = require('../services/payouts');
@@ -453,6 +455,23 @@ router.get('/check-bookings', async (req, res) => {
     console.error('[CRON] check-bookings error:', err);
     return res.status(500).json({ error: err.message });
   }
+});
+
+// ── Sessions + Skill Swaps: reminders, unanswered requests, swap states ──
+// Daily. Each step runs on its own so one failure doesn't stop the rest.
+router.get('/check-swaps', async (req, res) => {
+  if (!verifyCronSecret(req, res)) return;
+  const now = new Date();
+  const settings = await getSettings();
+  const step = (fn) => fn().catch((e) => ({ error: e.message }));
+  const results = {
+    swaps: await step(() => runSwapCron({ now, settings })),
+    sessionReminders: await step(() => remindUpcomingSessions({ now, hours: settings.session_reminder_hours })),
+    requestReminders: await step(() => remindPendingRequests({ now, hours: settings.request_reminder_hours })),
+    expiredRequests: await step(() => expireStaleRequests({ now })),
+  };
+  console.log('[CRON] check-swaps completed:', JSON.stringify(results));
+  return res.json({ ok: true, ...results });
 });
 
 // ── Brief task 11: build today's payouts (business days, 10:00 Tbilisi) ──

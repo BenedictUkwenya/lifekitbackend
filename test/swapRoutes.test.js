@@ -39,6 +39,8 @@ function table(name) {
     select: () => api,
     eq: (k, v) => { q.filters.push((r) => r[k] === v); return api; },
     neq: (k, v) => { q.filters.push((r) => r[k] !== v); return api; },
+    gt: (k, v) => { q.filters.push((r) => r[k] != null && r[k] > v); return api; },
+    lte: (k, v) => { q.filters.push((r) => r[k] != null && r[k] <= v); return api; },
     in: (k, vs) => { q.filters.push((r) => vs.includes(r[k])); return api; },
     is: (k, v) => { q.filters.push((r) => (r[k] ?? null) === v); return api; },
     not: (k, _op, v) => { q.filters.push((r) => (r[k] ?? null) !== v); return api; },
@@ -207,3 +209,85 @@ test('wants list: add, list, remove, and mutual matches first', async () => {
   assert.equal(db.swap_wants.filter((w) => w.user_id === 'A').length, 0);
 });
 
+
+// ── Lifecycle fixes (17 Dec 2026) ───────────────────────────────────────────
+const past = (days, h = 10) => future(-days, h);
+
+async function acceptedSwap() {
+  const id = (await call('A', 'POST', '/', {
+    proposer_service_id: 'sA1', target_user_id: 'B', target_service_id: 'sB1',
+    proposer_time: future(2), target_time: future(3),
+  })).body.swap.id;
+  assert.equal((await call('B', 'PUT', `/${id}/accept`)).status, 200);
+  return { id, sw: db.swap_requests.find((s) => s.id === id) };
+}
+
+test('a swap cannot be cancelled once one of its sessions happened', async () => {
+  reset();
+  const { id, sw } = await acceptedSwap();
+  const give = db.bookings.find((b) => b.id === sw.booking_id);
+  const view = await call('A', 'GET', `/${id}`);
+  assert.equal(view.body.swap.can_cancel, true);
+
+  give.status = 'completed';
+  const v2 = await call('A', 'GET', `/${id}`);
+  assert.equal(v2.body.swap.can_cancel, false);
+  assert.equal(v2.body.swap.cancel_blocked, 'session_happened');
+  const x = await call('B', 'PUT', `/${id}/cancel`);
+  assert.equal(x.status, 409);
+  assert.equal(x.body.code, 'session_happened');
+  assert.equal(sw.status, 'accepted');
+});
+
+test('one session done, the other cancelled: the swap ends as partial; both done: completed', async () => {
+  reset();
+  const { id, sw } = await acceptedSwap();
+  db.bookings.find((b) => b.id === sw.booking_id).status = 'completed';
+  db.bookings.find((b) => b.id === sw.reverse_booking_id).status = 'cancelled';
+  const v = await call('A', 'GET', `/${id}`);
+  assert.equal(v.body.swap.status, 'partial');
+  assert.equal(sw.status, 'partial');
+  assert.equal(db.swap_events.at(-1).kind, 'partial');
+  assert.deepEqual(notes.slice(-2).map((n) => n.type), ['swap_update', 'swap_update']);
+
+  reset();
+  const b = await acceptedSwap();
+  db.bookings.forEach((x) => { x.status = 'completed'; });
+  notes.length = 0;
+  await call('A', 'GET', '/outgoing');
+  await call('B', 'GET', '/incoming'); // second look must not notify again
+  assert.equal(b.sw.status, 'completed');
+  assert.equal(notes.filter((n) => n.type === 'swap_completed').length, 2);
+});
+
+test('unanswered offers expire when listed, both people are told once', async () => {
+  reset();
+  const id = (await call('A', 'POST', '/', {
+    proposer_service_id: 'sA1', target_user_id: 'B', target_service_id: 'sB1', scheduled_time: future(5),
+  })).body.swap.id;
+  const sw = db.swap_requests.find((s) => s.id === id);
+  sw.expires_at = past(1);
+  notes.length = 0;
+  const list = await call('B', 'GET', '/incoming');
+  assert.equal(list.body.swaps[0].status, 'expired');
+  assert.equal(list.body.swaps[0].my_turn, false);
+  await call('A', 'GET', '/outgoing');
+  assert.deepEqual(notes.map((n) => n.userId).sort(), ['A', 'B']);
+  assert.equal((await call('B', 'PUT', `/${id}/accept`)).status, 409);
+});
+
+test('contact details are hidden in messages before a swap is agreed', async () => {
+  reset();
+  const id = (await call('A', 'POST', '/', {
+    proposer_service_id: 'sA1', target_user_id: 'B', target_service_id: 'sB1', scheduled_time: future(2),
+    notes: 'text me on +995 555 123 456',
+  })).body.swap.id;
+  assert.doesNotMatch(db.swap_requests[0].notes, /555/);
+  const n = await call('B', 'POST', `/${id}/note`, { note: 'my insta is @beka_cuts' });
+  assert.equal(n.body.masked, true);
+  assert.doesNotMatch(db.swap_events.at(-1).note, /beka_cuts/);
+  // Once agreed, people can share details to meet.
+  await call('B', 'PUT', `/${id}/accept`);
+  const n2 = await call('B', 'POST', `/${id}/note`, { note: 'my insta is @beka_cuts' });
+  assert.equal(n2.body.masked, false);
+});

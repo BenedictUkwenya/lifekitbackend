@@ -132,6 +132,41 @@
     "enquiryMessage": {
       "title": "New question 💬",
       "message": "{{name}} about \"{{service}}\": {{text}}"
+    },
+    "bookingNoShowReported": {
+      "title": "The provider reported a no-show",
+      "message": "Your provider says you didn't come to your booking. If that's not right, open the booking and add your side."
+    },
+    "swapExpired": {
+      "title": "⌛ Swap offer expired",
+      "message": "The swap for \"{{service}}\" got no answer in time, so it was closed. You can always propose a new one."
+    },
+    "swapExpiring": {
+      "title": "⏳ A swap is waiting for you",
+      "message": "Your answer on \"{{service}}\" is needed within {{hours}} h, or the offer expires."
+    },
+    "swapCompleted": {
+      "title": "🎉 Swap complete!",
+      "message": "Both sessions of your \"{{service}}\" swap are done. Leave a review to help others."
+    },
+    "swapPartial": {
+      "title": "Swap closed",
+      "message": "Only one session of your \"{{service}}\" swap took place. If something went wrong, report it from the swap."
+    },
+    "sessionReminder": {
+      "title": "⏰ Coming up soon",
+      "messageClient": "Your session \"{{service}}\" is on {{time}}. See you there!",
+      "messageProvider": "You're giving \"{{service}}\" on {{time}}. Get ready!"
+    },
+    "requestReminder": {
+      "title": "A customer is waiting",
+      "message": "Please accept or decline the request for \"{{service}}\" ({{time}}) so they can plan."
+    },
+    "requestExpired": {
+      "titleClient": "Request expired",
+      "messageClient": "The provider didn't answer your request for \"{{service}}\" in time. Nothing was charged — try another time or provider.",
+      "titleProvider": "Request expired",
+      "messageProvider": "A request for \"{{service}}\" expired because it wasn't answered before its time."
     }
   },
   "errors": {

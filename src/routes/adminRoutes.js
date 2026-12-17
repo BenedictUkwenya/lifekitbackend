@@ -761,6 +761,44 @@ router.get('/reports', async (req, res) => {
   }
 });
 
+// GET /admin/swaps?status=&q=
+// Every Skill Swap with both people, both sessions and its timeline size, so
+// the team can see stuck offers, half-done swaps and no-shows at a glance.
+router.get('/swaps', async (req, res) => {
+  try {
+    const status = String(req.query.status || '').trim();
+    let query = supabaseAdmin.from('swap_requests')
+      .select(`
+        id, status, created_at, updated_at, expires_at, completed_at, round, cancel_reason, decline_reason,
+        proposer_time, target_time, target_category_name,
+        proposer:profiles!proposer_id ( id, full_name, email, profile_picture_url ),
+        target_user:profiles!target_user_id ( id, full_name, email, profile_picture_url ),
+        proposer_service:services!proposer_service_id ( id, title, price ),
+        target_service:services!target_service_id ( id, title, price ),
+        booking:bookings!booking_id ( id, status, scheduled_time ),
+        reverse_booking:bookings!reverse_booking_id ( id, status, scheduled_time )
+      `)
+      .order('updated_at', { ascending: false })
+      .limit(300);
+    if (status) query = query.eq('status', status);
+    const { data, error } = await query;
+    if (error) throw error;
+
+    const { data: all } = await supabaseAdmin.from('swap_requests').select('status').limit(5000);
+    const counts = {};
+    (all || []).forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
+
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const rows = (data || []).filter((s) => !q || [
+      s.proposer?.full_name, s.target_user?.full_name, s.proposer?.email, s.target_user?.email,
+      s.proposer_service?.title, s.target_service?.title, s.target_category_name,
+    ].some((v) => String(v || '').toLowerCase().includes(q)));
+    res.json({ swaps: rows, counts });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // GET /admin/disputes
 // Source of truth is the bookings table (status = 'disputed'), so no disputed
 // booking is ever invisible. Each row carries both sides' accounts and photos,
@@ -815,6 +853,8 @@ router.get('/disputes', async (req, res) => {
         provider_responded_at: dispute?.provider_responded_at || null,
         dispute_status:   dispute?.status || 'open',
         initiator:        dispute?.initiator || null,
+        opened_by:        dispute && dispute.initiator_id === booking.provider_id ? 'provider' : 'client',
+        is_swap:          Number(booking.total_price || 0) === 0,
         created_at:       openedAt,
         working_days_open: daysOpen,
         decision_target_days: settings.dispute_decision_working_days,

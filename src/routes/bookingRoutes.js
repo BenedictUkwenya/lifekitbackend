@@ -19,6 +19,7 @@ const {
 const {
   PAYMENT_ACTION,
   DISPUTE_REASONS,
+  PROVIDER_DISPUTE_REASONS,
   RuleError,
   cancellationOutcome,
   disputeWindow,
@@ -359,7 +360,9 @@ router.post('/', authenticateToken, async (req, res) => {
 });
 
 /**
- * 1.5 POST /bookings/:id/dispute - customer reports a problem (brief task 4)
+ * 1.5 POST /bookings/:id/dispute - either side reports a problem (brief task 4)
+ * The customer reports a service that didn't happen or wasn't as described;
+ * the provider can report that the customer didn't show (client_no_show).
  * Body: { reason_code, description, photos[] }. Older app builds send only
  * { reason } as free text; that is stored as reason_code 'other'.
  * Open from the booking time until dispute_window_hours after it. The money
@@ -369,24 +372,28 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
   const { id } = req.params;
   const userId = req.user.id;
   const legacyReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
-  const reasonCode = DISPUTE_REASONS.includes(req.body.reason_code) ? req.body.reason_code : (legacyReason ? 'other' : null);
   const description = String(req.body.description ?? legacyReason).trim().slice(0, 2000);
-
-  if (!reasonCode) {
-    return res.status(400).json({ error: 'Choose what went wrong.', code: 'reason_required' });
-  }
-  if (description.length < 10) {
-    return res.status(400).json({ error: 'Please describe the problem in a few words (at least 10 characters).', code: 'description_too_short' });
-  }
 
   try {
     const { data: booking } = await supabaseAdmin
       .from('bookings').select('*').eq('id', id).maybeSingle();
-    if (!booking) return res.status(404).json({ error: 'Booking not found.' });
-    if (booking.provider_id === userId) {
-      return res.status(403).json({ error: 'Only the customer can report a problem. You can reply to their report.', code: 'client_only' });
+    if (!booking || (booking.client_id !== userId && booking.provider_id !== userId)) {
+      return res.status(404).json({ error: 'Booking not found.' });
     }
-    if (booking.client_id !== userId) return res.status(404).json({ error: 'Booking not found.' });
+    const asProvider = booking.provider_id === userId;
+    const reasons = asProvider ? PROVIDER_DISPUTE_REASONS : DISPUTE_REASONS;
+    const reasonCode = reasons.includes(req.body.reason_code)
+      ? req.body.reason_code
+      : (!asProvider && legacyReason ? 'other' : null);
+    if (!reasonCode) {
+      return res.status(400).json({
+        error: asProvider ? 'Providers can report that the customer did not come.' : 'Choose what went wrong.',
+        code: 'reason_required',
+      });
+    }
+    if (description.length < 10) {
+      return res.status(400).json({ error: 'Please describe the problem in a few words (at least 10 characters).', code: 'description_too_short' });
+    }
 
     const settings = await getSettings();
     const window = disputeWindow(booking, new Date(), settings);
@@ -423,21 +430,25 @@ router.post('/:id/dispute', authenticateToken, async (req, res) => {
 
     await chatRoutes.insertSystemStatusMessage(id, BOOKING_STATUS.DISPUTED);
 
-    const { data: providerProfile } = await supabaseAdmin
-      .from('profiles').select('language').eq('id', booking.provider_id).maybeSingle();
-    const lang = getUserLang(providerProfile);
+    const otherId = asProvider ? booking.client_id : booking.provider_id;
+    const { data: otherProfile } = await supabaseAdmin
+      .from('profiles').select('language').eq('id', otherId).maybeSingle();
+    const lang = getUserLang(otherProfile);
+    const key = asProvider ? 'notifications.bookingNoShowReported' : 'notifications.bookingDispute';
     await notifyUser({
-      userId: booking.provider_id,
-      title: t('notifications.bookingDispute.title', lang),
-      message: t('notifications.bookingDispute.message', lang),
+      userId: otherId,
+      title: t(`${key}.title`, lang),
+      message: t(`${key}.message`, lang),
       type: 'booking_dispute',
       referenceId: id,
     });
 
     afterResponse(notifyAdmins({
       type: 'admin_dispute',
-      title: 'New dispute',
-      message: 'A customer reported a problem with a booking. The money stays held until you decide.',
+      title: asProvider ? 'Provider reported a no-show' : 'New dispute',
+      message: asProvider
+        ? 'A provider says the customer did not come. Check both sides before deciding.'
+        : 'A customer reported a problem with a booking. The money stays held until you decide.',
       referenceId: id,
     }), 'admin alert');
     res.status(201).json({ message: 'Dispute opened.', dispute: await withSignedPhotos(dispute) });
@@ -464,11 +475,17 @@ router.get('/:id/dispute', authenticateToken, async (req, res) => {
       .order('created_at', { ascending: false }).limit(1).maybeSingle();
     const settings = await getSettings();
     const window = disputeWindow(booking, new Date(), settings);
+    const role = booking.client_id === userId ? 'client' : 'provider';
+    const openedBy = !dispute ? null : (dispute.initiator_id === booking.provider_id ? 'provider' : 'client');
     res.json({
-      dispute: dispute ? await withSignedPhotos(dispute) : null,
-      can_open: booking.client_id === userId && window.open,
+      dispute: dispute ? { ...(await withSignedPhotos(dispute)), opened_by: openedBy } : null,
+      can_open: window.open,
+      my_role: role,
+      reasons: role === 'provider' ? PROVIDER_DISPUTE_REASONS : DISPUTE_REASONS,
       window_closes_at: window.closesAt,
-      can_respond: booking.provider_id === userId && dispute?.status === 'open' && !dispute?.provider_response,
+      // The side that didn't open the report gives their account, once.
+      can_respond: !!dispute && dispute.status === 'open' && !dispute.provider_response &&
+        dispute.initiator_id !== userId,
     });
   } catch (error) {
     console.error('Get dispute error:', error.message);
@@ -490,7 +507,11 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
   try {
     const { data: booking } = await supabaseAdmin
       .from('bookings').select('id, client_id, provider_id').eq('id', id).maybeSingle();
-    if (!booking || booking.provider_id !== userId) return res.status(404).json({ error: 'Booking not found.' });
+    if (!booking || (booking.provider_id !== userId && booking.client_id !== userId)) {
+      return res.status(404).json({ error: 'Booking not found.' });
+    }
+    // The reply comes from whichever side didn't open the report
+    // (stored in provider_response; the column predates provider reports).
 
     const { data: updated, error } = await supabaseAdmin
       .from('disputes')
@@ -502,14 +523,16 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
       .eq('booking_id', id)
       .eq('status', 'open')
       .is('provider_response', null)
+      .neq('initiator_id', userId)
       .select().maybeSingle();
     if (error) return res.status(500).json({ error: 'Could not save your reply.' });
     if (!updated) return res.status(409).json({ error: 'There is no open dispute waiting for your reply.', code: 'no_open_dispute' });
 
+    const repliedAsProvider = booking.provider_id === userId;
     await notifyUser({
-      userId: booking.client_id,
-      title: 'The provider replied',
-      message: 'The provider added their side to your report. Our team will decide soon.',
+      userId: repliedAsProvider ? booking.client_id : booking.provider_id,
+      title: repliedAsProvider ? 'The provider replied' : 'The customer replied',
+      message: `The ${repliedAsProvider ? 'provider' : 'customer'} added their side to the report. Our team will decide soon.`,
       type: 'booking_dispute',
       referenceId: id,
     });

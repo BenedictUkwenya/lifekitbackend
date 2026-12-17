@@ -9,8 +9,14 @@ const { BOOKING_STATUS } = require('../config/bookingStatus');
 const { getSettings } = require('../config/settings');
 const {
   SwapError, cleanTerms, diffTerms, roleOf, otherUserId, turnOf, assertCanRespond,
-  isExpired, expiryFrom, placeLabel, derivedStatus, matchesWants,
+  expiryFrom, placeLabel, matchesWants, sessionHappened,
 } = require('../services/swaps');
+const { syncSwaps } = require('../services/swapLifecycle');
+const { maskContacts } = require('../services/contactMask');
+
+// Before a swap is agreed, contact details stay hidden (same rule as
+// enquiries and booking requests), so people can't arrange it off LifeKit.
+const masked = (text) => (text ? maskContacts(text).text : text);
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -106,34 +112,41 @@ async function notifySwap(userId, key, vars, type, swapId) {
   });
 }
 
-/** Mark pending offers past their expiry, and accepted swaps whose halves are done. */
+/**
+ * Bring swaps up to date before showing them: expire unanswered offers and
+ * close accepted swaps whose sessions are over (completed / partial).
+ */
 async function tidySwaps(rows) {
-  const now = new Date();
-  const expired = rows.filter((s) => isExpired(s, now)).map((s) => s.id);
-  if (expired.length) {
-    await supabaseAdmin.from('swap_requests')
-      .update({ status: 'expired', updated_at: now.toISOString() })
-      .in('id', expired).eq('status', 'pending');
+  const settings = await getSettings();
+  // Sessions normally arrive joined; fetch any that didn't.
+  const missing = rows.flatMap((s) => [
+    s.booking_id && !s.booking ? s.booking_id : null,
+    s.reverse_booking_id && !s.reverse_booking ? s.reverse_booking_id : null,
+  ]).filter(Boolean);
+  if (missing.length) {
+    const { data } = await supabaseAdmin.from('bookings')
+      .select('id, status, client_confirmed, provider_confirmed, scheduled_time').in('id', missing);
+    const byId = Object.fromEntries((data || []).map((b) => [b.id, b]));
+    rows = rows.map((s) => ({
+      ...s,
+      booking: s.booking || byId[s.booking_id] || null,
+      reverse_booking: s.reverse_booking || byId[s.reverse_booking_id] || null,
+    }));
   }
-  const done = rows.filter((s) => s.status === 'accepted' && derivedStatus(s) === 'completed').map((s) => s.id);
-  if (done.length) {
-    await supabaseAdmin.from('swap_requests')
-      .update({ status: 'completed', completed_at: now.toISOString(), updated_at: now.toISOString() })
-      .in('id', done).eq('status', 'accepted');
-  }
-  return rows.map((s) => {
-    if (expired.includes(s.id)) return { ...s, status: 'expired' };
-    if (done.includes(s.id)) return { ...s, status: 'completed' };
-    return s;
-  });
+  return syncSwaps(rows, { now: new Date(), settings });
 }
 
 /** Adds what the app needs to draw a swap from the viewer's side. */
 function viewFor(swap, userId) {
   const role = roleOf(swap, userId);
+  const happened = swap.status === 'accepted' && sessionHappened(swap);
   return {
     ...swap,
     my_role: role,
+    // Once a session took place nobody can cancel the swap (the other person
+    // would have given theirs for nothing); report a problem instead.
+    can_cancel: ['pending', 'accepted'].includes(swap.status) && !happened,
+    cancel_blocked: happened ? 'session_happened' : null,
     turn_user_id: swap.status === 'pending' ? turnOf(swap) : null,
     my_turn: swap.status === 'pending' && turnOf(swap) === userId,
   };
@@ -224,7 +237,7 @@ router.post('/', authenticateToken, async (req, res) => {
         target_category_id: target_category_id || null,
         target_category_name: target_category_name || null,
         service_type,
-        notes: notes ? String(notes).slice(0, 1000) : null,
+        notes: notes ? masked(String(notes).slice(0, 1000)) : null,
         scheduled_time: terms.target_time || terms.proposer_time || null,
         ai_match_score: clampedScore,
         ai_match_reason,
@@ -291,6 +304,22 @@ async function wantsOf(userIds) {
   for (const w of data || []) (out[w.user_id] ||= []).push(w);
   return out;
 }
+
+// GET /swap-requests/stats/:userId → { swaps_completed }
+// A trust signal on listings: how many swaps this person has finished.
+router.get('/stats/:userId', authenticateToken, async (req, res) => {
+  try {
+    const userId = String(req.params.userId);
+    if (!/^[0-9a-f-]{36}$/i.test(userId)) return res.status(400).json({ error: 'Invalid user.' });
+    const { count } = await supabaseAdmin.from('swap_requests')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'completed')
+      .or(`proposer_id.eq.${userId},target_user_id.eq.${userId}`);
+    return res.json({ swaps_completed: count || 0 });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to load swap stats.' });
+  }
+});
 
 router.get('/wants', authenticateToken, async (req, res) => {
   try {
@@ -439,7 +468,7 @@ router.put('/:id/counter', authenticateToken, async (req, res) => {
     const terms = cleanTerms(req.body);
     await assertServices(swap, terms);
     const changes = diffTerms(swap, terms);
-    const note = req.body?.note ? String(req.body.note).trim().slice(0, 1000) : null;
+    const note = req.body?.note ? masked(String(req.body.note).trim().slice(0, 1000)) : null;
     if (!Object.keys(changes).length && !note) {
       throw new SwapError('Change something or add a message first.', 'no_changes');
     }
@@ -593,7 +622,7 @@ router.put('/:id/decline', authenticateToken, async (req, res) => {
     const swap = await loadSwap(req.params.id);
     if (!swap) throw new SwapError('Swap not found.', 'not_found', 404);
     assertCanRespond(swap, userId);
-    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    const reason = req.body?.reason ? masked(String(req.body.reason).trim().slice(0, 300)) : null;
 
     const { data: updated } = await supabaseAdmin.from('swap_requests')
       .update({ status: 'declined', decline_reason: reason, turn_user_id: null, updated_at: new Date().toISOString() })
@@ -621,7 +650,20 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
     if (!['pending', 'accepted'].includes(swap.status)) {
       throw new SwapError(`This swap is already ${swap.status}.`, 'not_cancellable', 409);
     }
-    const reason = req.body?.reason ? String(req.body.reason).trim().slice(0, 300) : null;
+    if (swap.status === 'accepted') {
+      const ids = [swap.booking_id, swap.reverse_booking_id].filter(Boolean);
+      const { data: halves } = ids.length
+        ? await supabaseAdmin.from('bookings').select('id, status, scheduled_time').in('id', ids)
+        : { data: [] };
+      const byId = Object.fromEntries((halves || []).map((b) => [b.id, b]));
+      if (sessionHappened({ ...swap, booking: byId[swap.booking_id], reverse_booking: byId[swap.reverse_booking_id] })) {
+        throw new SwapError(
+          'One of the sessions has already taken place, so this swap can no longer be cancelled. If the other session did not happen, report a problem on it.',
+          'session_happened', 409,
+        );
+      }
+    }
+    const reason = req.body?.reason ? masked(String(req.body.reason).trim().slice(0, 300)) : null;
     const now = new Date().toISOString();
 
     const { data: updated } = await supabaseAdmin.from('swap_requests')
@@ -665,15 +707,17 @@ router.post('/:id/note', authenticateToken, async (req, res) => {
     const swap = await loadSwap(req.params.id);
     if (!swap || !roleOf(swap, userId)) throw new SwapError('Swap not found.', 'not_found', 404);
     if (!['pending', 'accepted'].includes(swap.status)) throw new SwapError('This swap is closed.', 'closed', 409);
-    const note = String(req.body?.note || '').trim().slice(0, 1000);
-    if (!note) throw new SwapError('Write a message first.', 'empty');
+    const raw = String(req.body?.note || '').trim().slice(0, 1000);
+    if (!raw) throw new SwapError('Write a message first.', 'empty');
+    const hide = swap.status === 'pending' ? maskContacts(raw) : { text: raw, masked: false };
+    const note = hide.text;
 
     await logEvent(swap.id, userId, 'note', { note });
     await supabaseAdmin.from('swap_requests').update({ updated_at: new Date().toISOString() }).eq('id', swap.id);
     const me = await profileBasics(userId);
     await notifySwap(otherUserId(swap, userId), 'swapNote',
       { name: me.full_name || 'Someone', note: note.length > 120 ? `${note.slice(0, 117)}…` : note }, 'swap_note', swap.id);
-    return res.status(201).json({ ok: true });
+    return res.status(201).json({ ok: true, masked: hide.masked, note });
   } catch (err) {
     return sendSwapError(res, err, 'Failed to send your message.');
   }

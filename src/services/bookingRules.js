@@ -18,6 +18,8 @@ const PAYMENT_ACTION = {
 };
 
 const DISPUTE_REASONS = ['not_provided', 'not_as_described', 'other'];
+// What a provider can report: the customer never came.
+const PROVIDER_DISPUTE_REASONS = ['client_no_show'];
 
 class RuleError extends Error {
   constructor(message, code, status = 409) {
@@ -144,6 +146,7 @@ function workingDaysBetween(from, to) {
 module.exports = {
   PAYMENT_ACTION,
   DISPUTE_REASONS,
+  PROVIDER_DISPUTE_REASONS,
   RuleError,
   cancellationOutcome,
   disputeWindow,

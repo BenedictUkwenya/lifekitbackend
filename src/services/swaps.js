@@ -5,7 +5,14 @@
 //   proposer half: the proposer gives proposer_service to the target
 //   target half:   the target gives target_service to the proposer
 // While pending, the person whose turn it is (turn_user_id) can accept,
-// counter or decline. Either person can cancel at any time.
+// counter or decline. Either person can cancel until one of the sessions has
+// happened; after that a problem is reported on the session instead.
+//
+// Lifecycle: pending → accepted → completed (both sessions done)
+//                               → partial   (one done, the other cancelled)
+//                               → cancelled (neither happened)
+//            pending → declined | cancelled | expired (no answer in time, or
+//                                                      the session time passed)
 
 const PLACE_TYPES = ['provider', 'client', 'online', 'meet'];
 
@@ -94,8 +101,30 @@ function assertCanRespond(swap, userId) {
   if (turnOf(swap) !== userId) throw new SwapError('Waiting for the other person to answer.', 'not_your_turn', 409);
 }
 
-function isExpired(swap, now = new Date()) {
-  return swap.status === 'pending' && swap.expires_at && new Date(swap.expires_at).getTime() < now.getTime();
+/** The earliest proposed session time of a swap, in ms (or NaN). */
+function firstSessionAt(swap) {
+  const times = [swap.proposer_time, swap.target_time, swap.scheduled_time]
+    .map((t) => Date.parse(t || '')).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : NaN;
+}
+
+/**
+ * A pending offer is over when its answer window ran out (expires_at; older
+ * rows without one count from their last change) or a session time passed.
+ */
+function isExpired(swap, now = new Date(), settings = {}) {
+  if (swap?.status !== 'pending') return false;
+  const nowMs = new Date(now).getTime();
+  const expires = Date.parse(swap.expires_at || '');
+  if (Number.isFinite(expires)) {
+    if (expires < nowMs) return true;
+  } else {
+    const since = Date.parse(swap.updated_at || swap.created_at || '');
+    const hours = Number(settings?.swap_offer_expiry_hours ?? 72);
+    if (Number.isFinite(since) && since + hours * 3600 * 1000 < nowMs) return true;
+  }
+  const first = firstSessionAt(swap);
+  return Number.isFinite(first) && first < nowMs;
 }
 
 function expiryFrom(now, settings) {
@@ -115,14 +144,57 @@ function placeLabel(type, place, { providerName, clientName } = {}) {
   }
 }
 
+const HALF_DONE = ['completed', 'paid_out'];
+const HALF_GONE = ['cancelled', 'late_cancelled', 'refunded'];
+const HALF_LEGACY = { pending: 'requested', confirmed: 'booked', accepted: 'booked' };
+const halfStatus = (b) => (b ? (HALF_LEGACY[String(b.status || '').toLowerCase()] || String(b.status || '').toLowerCase()) : null);
+
+/** The two sessions of an accepted swap that exist. */
+function halvesOf(swap) {
+  return [
+    swap.booking || (swap.booking_id ? { id: swap.booking_id, status: null } : null),
+    swap.reverse_booking || (swap.reverse_booking_id ? { id: swap.reverse_booking_id, status: null } : null),
+  ].filter(Boolean);
+}
+
+/**
+ * How an accepted swap ended, from its two sessions: 'completed', 'partial'
+ * (one happened, the other was cancelled), 'cancelled' (neither), or null
+ * while a session is still open. An old accepted swap with no sessions ends
+ * as cancelled once its time has passed.
+ */
+function swapOutcome(swap, now = new Date()) {
+  if (swap?.status !== 'accepted') return null;
+  const halves = halvesOf(swap);
+  if (!halves.length) {
+    const first = firstSessionAt(swap);
+    return Number.isFinite(first) && first < new Date(now).getTime() ? 'cancelled' : null;
+  }
+  const states = halves.map(halfStatus);
+  if (states.some((st) => !st || (!HALF_DONE.includes(st) && !HALF_GONE.includes(st)))) return null;
+  const done = states.filter((st) => HALF_DONE.includes(st)).length;
+  if (done === states.length) return 'completed';
+  return done > 0 ? 'partial' : 'cancelled';
+}
+
+/**
+ * True once a session has taken place (or its time has come): from then on
+ * the swap can't be cancelled, so nobody gives a session for nothing.
+ */
+function sessionHappened(swap, now = new Date()) {
+  const nowMs = new Date(now).getTime();
+  return halvesOf(swap).some((b) => {
+    const st = halfStatus(b);
+    if (HALF_DONE.includes(st) || st === 'awaiting_confirmation' || st === 'disputed') return true;
+    const at = Date.parse(b.scheduled_time || '');
+    return st === 'booked' && Number.isFinite(at) && at <= nowMs;
+  });
+}
+
 /** The status a swap should show given its two bookings. */
-function derivedStatus(swap) {
+function derivedStatus(swap, now = new Date()) {
   if (swap.status !== 'accepted') return swap.status;
-  const a = swap.booking?.status;
-  const b = swap.reverse_booking?.status;
-  const done = (s) => s === 'completed';
-  if (done(a) && (!swap.reverse_booking_id || done(b))) return 'completed';
-  return 'accepted';
+  return swapOutcome(swap, now) || 'accepted';
 }
 
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKC').trim();
@@ -154,5 +226,8 @@ module.exports = {
   expiryFrom,
   placeLabel,
   derivedStatus,
+  swapOutcome,
+  sessionHappened,
+  firstSessionAt,
   matchesWants,
 };

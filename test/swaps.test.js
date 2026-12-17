@@ -72,3 +72,44 @@ test('expiryFrom uses the setting', () => {
   assert.equal(s.isExpired({ status: 'pending', expires_at: '2026-12-20T09:00:00Z' }, NOW), true);
   assert.equal(s.isExpired({ status: 'accepted', expires_at: '2026-12-20T09:00:00Z' }, NOW), false);
 });
+
+// ── Lifecycle (17 Dec 2026) ─────────────────────────────────────────────────
+test('pending offers expire on their window, on old rows by last change, or when a session time passes', () => {
+  const now = new Date('2026-12-17T12:00:00Z');
+  const p = { status: 'pending', proposer_time: '2026-12-30T10:00:00Z', target_time: '2026-12-30T10:00:00Z' };
+  assert.equal(s.isExpired({ ...p, expires_at: '2026-12-18T00:00:00Z' }, now), false);
+  assert.equal(s.isExpired({ ...p, expires_at: '2026-12-17T11:00:00Z' }, now), true);
+  // old row without expires_at: 72 h after its last change
+  assert.equal(s.isExpired({ ...p, updated_at: '2026-12-16T00:00:00Z' }, now), false);
+  assert.equal(s.isExpired({ ...p, updated_at: '2026-12-10T00:00:00Z' }, now), true);
+  assert.equal(s.isExpired({ ...p, updated_at: '2026-12-10T00:00:00Z' }, now, { swap_offer_expiry_hours: 720 }), false);
+  // the proposed session already passed
+  assert.equal(s.isExpired({ ...p, expires_at: '2026-12-20T00:00:00Z', target_time: '2026-12-16T10:00:00Z' }, now), true);
+  assert.equal(s.isExpired({ ...p, status: 'accepted', expires_at: '2020-01-01T00:00:00Z' }, now), false);
+});
+
+test('swapOutcome: completed, partial or cancelled once both sessions are closed', () => {
+  const acc = { status: 'accepted', booking_id: 'b1', reverse_booking_id: 'b2' };
+  const h = (a, b) => ({ ...acc, booking: { status: a }, reverse_booking: { status: b } });
+  assert.equal(s.swapOutcome(h('completed', 'booked')), null);
+  assert.equal(s.swapOutcome(h('completed', 'paid_out')), 'completed');
+  assert.equal(s.swapOutcome(h('completed', 'cancelled')), 'partial');
+  assert.equal(s.swapOutcome(h('cancelled', 'late_cancelled')), 'cancelled');
+  assert.equal(s.swapOutcome(h('completed', 'disputed')), null);
+  assert.equal(s.derivedStatus(h('completed', 'cancelled')), 'partial');
+  // an old accepted swap with no sessions closes once its time is gone
+  const now = new Date('2026-12-17T12:00:00Z');
+  assert.equal(s.swapOutcome({ status: 'accepted', target_time: '2026-11-30T10:00:00Z' }, now), 'cancelled');
+  assert.equal(s.swapOutcome({ status: 'accepted', target_time: '2026-12-30T10:00:00Z' }, now), null);
+});
+
+test('sessionHappened blocks cancelling once a session took place or its time came', () => {
+  const now = new Date('2026-12-17T12:00:00Z');
+  const acc = { status: 'accepted', booking_id: 'b1', reverse_booking_id: 'b2' };
+  const h = (a, b) => ({ ...acc, booking: a, reverse_booking: b });
+  const future = { status: 'booked', scheduled_time: '2026-12-20T10:00:00Z' };
+  assert.equal(s.sessionHappened(h(future, future), now), false);
+  assert.equal(s.sessionHappened(h({ status: 'completed' }, future), now), true);
+  assert.equal(s.sessionHappened(h({ status: 'awaiting_confirmation' }, future), now), true);
+  assert.equal(s.sessionHappened(h({ status: 'booked', scheduled_time: '2026-12-17T11:00:00Z' }, future), now), true);
+});
