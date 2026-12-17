@@ -8,6 +8,7 @@ const express = require('express');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const { edgeCache } = require('../middleware/edgeCache');
 const { translateFields } = require('../utils/autoTranslate');
 const { afterResponse } = require('../utils/background');
 const { normalizeServiceOptions, fromPrice, isActiveCategory } = require('../services/serviceOptions');
@@ -668,6 +669,64 @@ router.get('/category/:categoryId', async (req, res) => {
     } catch (error) {
         console.error('Service Fetch Error:', error.message);
         res.status(500).json({ error: error.message });
+    }
+});
+
+/**
+ * GET /services/store - The app's Store: every live listing in one call.
+ *
+ * Each service carries root_category_id (its top-level category, however deep
+ * it sits) so the app can shelve, filter and sort without more requests.
+ * categories lists the top-level categories that have at least one listing.
+ */
+router.get('/store', edgeCache(60, { byLanguage: true }), async (req, res) => {
+    const lang = getLang(req);
+    try {
+        const [{ data: services, error }, { data: cats, error: catError }] = await Promise.all([
+            supabase
+                .from('services')
+                .select(`
+                    *,
+                    profiles!provider_id (id, full_name, profile_picture_url, nationality, subscription_tier),
+                    service_categories (id, name, name_translations)
+                `)
+                .eq('status', 'active')
+                .not('profiles', 'is', null)
+                .order('created_at', { ascending: false })
+                .limit(500),
+            supabase.from('service_categories').select('*'),
+        ]);
+        if (error) throw error;
+        if (catError) throw catError;
+
+        const byId = new Map((cats || []).map((c) => [c.id, c]));
+        const rootOf = (id) => {
+            let c = byId.get(id);
+            for (let i = 0; c && c.parent_category_id && i < 10; i++) c = byId.get(c.parent_category_id) || c;
+            return c ? c.id : id;
+        };
+
+        const counts = new Map();
+        const list = (services || []).map((s) => {
+            const root = rootOf(s.category_id);
+            counts.set(root, (counts.get(root) || 0) + 1);
+            return { ...localiseService(s, lang), root_category_id: root };
+        });
+
+        const categories = [...counts.keys()]
+            .map((id) => byId.get(id))
+            .filter((c) => c && isActiveCategory(c))
+            .map((c) => ({
+                id: c.id,
+                name: (lang !== 'en' && c.name_translations?.[lang]) || c.name,
+                count: counts.get(c.id),
+            }))
+            .sort((a, b) => b.count - a.count);
+
+        res.status(200).json({ categories, services: list });
+    } catch (error) {
+        console.error('Store fetch error:', error.message);
+        res.status(500).json({ error: 'Failed to load the store.' });
     }
 });
 

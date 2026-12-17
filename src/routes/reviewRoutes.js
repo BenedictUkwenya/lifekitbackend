@@ -101,6 +101,44 @@ router.post('/', authenticateToken, async (req, res) => {
 });
 
 /**
+ * GET /reviews/provider/:providerId - Every client review of a provider,
+ * across all their listings, with the real average and star breakdown.
+ * (Must stay above /:serviceId.)
+ */
+router.get('/provider/:providerId', async (req, res) => {
+  const { providerId } = req.params;
+  try {
+    const { data: reviews, error } = await supabase
+      .from('reviews')
+      .select('*, profiles:reviewer_id(full_name, profile_picture_url), services:service_id(id, title)')
+      .or(`provider_id.eq.${providerId},and(reviewee_id.eq.${providerId},reviewer_role.eq.client)`)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) throw error;
+
+    const breakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    let sum = 0;
+    const list = (reviews || []).map((r) => {
+      const v = Number(r.rating);
+      if (breakdown[v] !== undefined) breakdown[v] += 1;
+      sum += Number.isFinite(v) ? v : 0;
+      return { ...r, verified: Boolean(r.booking_id) };
+    });
+
+    res.status(200).json({
+      reviews: list,
+      ratings_breakdown: breakdown,
+      total_reviews: list.length,
+      // null, not 0, when nobody has reviewed yet: the app shows "New".
+      average_rating: list.length ? Math.round((sum / list.length) * 10) / 10 : null,
+    });
+  } catch (error) {
+    console.error('Provider reviews error:', error.message);
+    res.status(500).json({ error: 'Failed to load reviews.' });
+  }
+});
+
+/**
  * 2. GET /reviews/:serviceId - Get Reviews for a Service
  */
 router.get('/:serviceId', async (req, res) => {
