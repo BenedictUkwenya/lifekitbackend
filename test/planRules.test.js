@@ -40,19 +40,15 @@ test('an ended paid period counts as Free', () => {
   assert.equal(plans.listingLimit({ subscription_tier: 'plus', subscription_expiry: past }, settings).limit, 1);
 });
 
-test('commission: launch rate for the first 90 days from approval, then the after rate', () => {
-  // Launch default is 0% (providers pay no commission, decided 12 Dec 2026);
-  // the rule is tested with a 3% launch rate set by an admin.
-  assert.equal(settings.provider_commission_percent, 0);
-  const s = { ...settings, provider_commission_percent: 3, provider_commission_after_percent: 8 };
+test('commission: one standard 3% rate, no launch period and no later increase', () => {
+  assert.equal(settings.provider_commission_percent, 3);
   const profile = { provider_reviewed_at: '2026-12-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z' };
-  assert.equal(plans.commissionPercentFor(profile, '2027-01-15T00:00:00Z', s), 3);
-  assert.equal(plans.commissionPercentFor(profile, '2027-03-15T00:00:00Z', s), 8);
-  // no approval date: counted from sign-up
-  assert.equal(plans.commissionPercentFor({ created_at: '2026-01-01T00:00:00Z' }, '2026-02-01T00:00:00Z', s), 3);
-  assert.equal(plans.commissionPercentFor(null, null, s), 3);
-  // defaults: no commission before or after launch
-  assert.equal(plans.commissionPercentFor(profile, '2027-06-01T00:00:00Z', settings), 0);
+  assert.equal(plans.commissionPercentFor(profile, '2027-01-15T00:00:00Z', settings), 3);
+  assert.equal(plans.commissionPercentFor(profile, '2028-06-01T00:00:00Z', settings), 3);
+  assert.equal(plans.commissionPercentFor(null, null, settings), 3);
+  // an admin can still change the single rate
+  assert.equal(plans.commissionPercentFor(profile, null, { ...settings, provider_commission_percent: 4 }), 4);
+  assert.equal('provider_commission_launch_days' in settings, false);
 });
 
 test('bank fee: off by default (the 5% fee covers Flitt); when set, % of price + service fee', () => {
@@ -74,6 +70,6 @@ test('Gracy is only listed on Free when Free has an allowance', () => {
   assert.equal(free({ ...settings, gracy_daily_limit_free: 5 }).includes('gracy_limited'), true);
   const c = plans.planCatalog(settings);
   assert.equal(c.bank_fee_percent, 0);
-  assert.equal(c.commission_percent, 0);
-  assert.equal(c.commission_launch_days, 90);
+  assert.equal(c.commission_percent, 3);
+  assert.equal('commission_launch_days' in c, false);
 });

@@ -128,6 +128,10 @@
     "swapNote": {
       "title": "💬 {{name}} თქვენი გაცვლის შესახებ",
       "message": "{{note}}"
+    },
+    "enquiryMessage": {
+      "title": "ახალი კითხვა 💬",
+      "message": "{{name}} — „{{service}}“: {{text}}"
     }
   },
   "errors": {

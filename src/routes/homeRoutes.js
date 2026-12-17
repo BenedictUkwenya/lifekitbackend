@@ -5,6 +5,7 @@ const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware'); 
 const { helperTier } = require('../config/plans');
+const { isActiveCategory } = require('../services/serviceOptions');
 
 // ── i18n helpers ──────────────────────────────────────────────────────────────
 function getLang(req) {
@@ -207,7 +208,7 @@ router.get('/explore', edgeCache(60, { byLanguage: true }), async (req, res) => 
       .map(({ subscription_expiry, ...p }) => p);
     // Explore is a client screen: only categories that have services.
     const nonEmpty = await categoryIdsWithServices();
-    const categories = (categoriesResult.data || []).filter(c => nonEmpty.has(c.id)).map(c => localiseCategory(c, lang));
+    const categories = (categoriesResult.data || []).filter(c => isActiveCategory(c) && nonEmpty.has(c.id)).map(c => localiseCategory(c, lang));
     let services = servicesResult.data || [];
 
     services.sort((a, b) => {
@@ -247,7 +248,7 @@ router.get('/categories', edgeCache(300, { byLanguage: true }), async (req, res)
 
     res.status(200).json({
       message: 'Root categories fetched successfully!',
-      categories: (categories || []).filter(c => !nonEmpty || nonEmpty.has(c.id)).map(c => localiseCategory(c, lang)),
+      categories: (categories || []).filter(c => isActiveCategory(c) && (!nonEmpty || nonEmpty.has(c.id))).map(c => localiseCategory(c, lang)),
     });
   } catch (error) {
     console.error('Categories Error:', error.message);
@@ -271,7 +272,7 @@ router.get('/categories/children/:parentId', async (req, res) => {
 
     res.status(200).json({
       message: 'Sub-categories fetched successfully!',
-      categories: (categories || []).filter(c => !nonEmpty || nonEmpty.has(c.id)).map(c => localiseCategory(c, lang)),
+      categories: (categories || []).filter(c => isActiveCategory(c) && (!nonEmpty || nonEmpty.has(c.id))).map(c => localiseCategory(c, lang)),
     });
   } catch (error) {
     console.error('Sub-Categories Error:', error.message);
@@ -398,19 +399,28 @@ router.get('/categories/search/dropdown', async (req, res) => {
         // Fetch categories matching query
         const { data, error } = await supabase
             .from('service_categories')
-            .select(`
-                id, 
-                name, 
-                name_translations,
-                is_standalone, 
-                parent_category_id
-            `) 
+            .select('*')
             .ilike('name', `%${query}%`)
-            .limit(10);
+            .limit(20);
 
         if (error) throw error;
 
-        res.json({ categories: (data || []).map(c => localiseCategory(c, lang)) });
+        // A matching suggestion ("Manicure") carries its main category, so
+        // the provider lands in the right listing.
+        const rows = (data || []).filter(isActiveCategory);
+        const parentIds = [...new Set(rows.map(c => c.parent_category_id).filter(Boolean))];
+        const { data: parents } = parentIds.length
+            ? await supabase.from('service_categories').select('*').in('id', parentIds)
+            : { data: [] };
+        const parentById = new Map((parents || []).filter(isActiveCategory).map(p => [p.id, localiseCategory(p, lang)]));
+        const categories = rows
+            .filter(c => !c.parent_category_id || parentById.has(c.parent_category_id))
+            .slice(0, 10)
+            .map(c => ({
+                ...localiseCategory(c, lang),
+                ...(c.parent_category_id ? { parent: { id: c.parent_category_id, name: parentById.get(c.parent_category_id).name } } : {}),
+            }));
+        res.json({ categories });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }

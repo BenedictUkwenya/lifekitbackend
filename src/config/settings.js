@@ -47,11 +47,9 @@ const DEFAULTS = {
   payout_delay_business_days: { value: 1, type: 'number', min: 0, max: 30, label: 'Payout delay (business days)' },
   preauth_validity_days: { value: 30, type: 'number', min: 1, max: 30, label: 'Pre-authorisation validity (days)' },
   preauth_alert_day: { value: 27, type: 'number', min: 1, max: 30, label: 'Unresolved booking alert (day)' },
-  // Helpers pay the launch rate for their first N days (from approval), then
-  // the "after" rate. The after rate isn't decided yet, so it starts equal.
-  provider_commission_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission, launch period (%)' },
-  provider_commission_launch_days: { value: 90, type: 'number', min: 0, max: 3650, label: 'Launch commission period (days from approval)' },
-  provider_commission_after_percent: { value: 0, type: 'number', min: 0, max: 100, label: 'Provider commission after the launch period (%)' },
+  // One standard commission on every successful transaction (17 Dec 2026):
+  // no launch period and no automatic increase.
+  provider_commission_percent: { value: 3, type: 'number', min: 0, max: 100, label: 'Provider commission on successful bookings (%)' },
   // The bank's card commission, added to the customer's total at checkout.
   // Only applies when the customer pays by card in the app, not to direct
   // (cash / transfer) payments to the Helper.

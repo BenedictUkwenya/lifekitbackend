@@ -28,6 +28,7 @@ const { getAccountChecks } = require('../services/accountChecks');
 
 // Dispute photos: private bucket, stored as paths, signed when read.
 const { cleanDisputePhotos, withSignedPhotos } = require('../services/disputePhotos');
+const { optionSubsetTotals } = require('../services/serviceOptions');
 
 /** Turn rule/payment errors into the API's error shape. */
 function sendRuleError(res, err) {
@@ -153,17 +154,13 @@ const sendOverdueNudgesIfNeeded = async (bookings = []) => {
  */
 function isValidServiceTotal(service, total) {
   const base = Number(service.price) || 0;
-  const options = (Array.isArray(service.service_options) ? service.service_options : [])
-    .map((o) => Number(o?.price) || 0)
-    .slice(0, 12); // bounds the subset enumeration (4096 sums max)
+  const options = Array.isArray(service.service_options) ? service.service_options : [];
 
-  const units = new Set();
-  if (options.length > 0) {
-    for (let mask = 1; mask < (1 << options.length); mask++) {
-      let sum = 0;
-      options.forEach((p, i) => { if (mask & (1 << i)) sum += p; });
-      units.add(Math.round(sum * 100));
-    }
+  let units = new Set();
+  if (options.some((o) => Number(o?.price) > 0)) {
+    // Any mix of the listing's services (each priced per service, hour or
+    // session; the cart quantity counts the units).
+    units = optionSubsetTotals(options);
   } else if (service.pricing_type === 'hourly') {
     for (let h = 1; h <= 24; h++) units.add(Math.round(base * h * 100));
   } else {

@@ -128,6 +128,10 @@
     "swapNote": {
       "title": "💬 {{name}} about your swap",
       "message": "{{note}}"
+    },
+    "enquiryMessage": {
+      "title": "New question 💬",
+      "message": "{{name}} about \"{{service}}\": {{text}}"
     }
   },
   "errors": {

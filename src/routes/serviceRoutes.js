@@ -10,6 +10,7 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const { translateFields } = require('../utils/autoTranslate');
 const { afterResponse } = require('../utils/background');
+const { normalizeServiceOptions, fromPrice, isActiveCategory } = require('../services/serviceOptions');
 
 // What a customer sees: changing any of these on a live listing needs approval.
 const LISTING_CONTENT_FIELDS = [
@@ -146,27 +147,34 @@ router.post('/', authenticateToken, async (req, res) => {
 
     try {
         // 1. Fetch details of selected categories
-        const { data: selectedCats, error: catError } = await supabase
+        const { data: foundCats, error: catError } = await supabase
             .from('service_categories')
-            .select('id, name, is_standalone, parent_category_id')
+            .select('*')
             .in('id', category_ids);
 
         if (catError) return res.status(400).json({ error: 'Invalid categories.' });
 
-        if (!selectedCats || selectedCats.length === 0) {
-             return res.status(400).json({ error: 'No valid categories found.' });
+        // Hidden categories (is_active = false) take no new listings.
+        const selectedCats = (foundCats || []).filter(isActiveCategory);
+        if (selectedCats.length === 0) {
+             return res.status(400).json({ error: 'This category is not available.', code: 'category_unavailable' });
         }
 
         const firstCat = selectedCats[0];
-        
+
+        // Brief (Dec 2026): one listing per main category, holding the
+        // provider's priced services. Picking the main category itself, or a
+        // suggestion under a one-listing category, starts that listing.
         let parentCat = null;
-        if (firstCat.parent_category_id) {
+        if (!firstCat.parent_category_id) {
+            parentCat = { ...firstCat, is_standalone: true };
+        } else {
             const { data: parent } = await supabase
                 .from('service_categories')
                 .select('*')
                 .eq('id', firstCat.parent_category_id)
                 .single();
-            parentCat = parent;
+            parentCat = isActiveCategory(parent) ? parent : null;
         }
 
         const { data: profile, error: profileError } = await supabaseAdmin
@@ -194,17 +202,17 @@ router.post('/', authenticateToken, async (req, res) => {
 
         if (parentCat && parentCat.is_standalone) {
             
-            const options = selectedCats.map(c => ({
-                id: c.id,
-                name: c.name,
-                price: 0
-            }));
+            const options = selectedCats
+                .filter(c => c.parent_category_id === parentCat.id)
+                .map(c => ({ id: c.id, name: c.name, price: 0, unit: 'service' }));
 
             // "Cleaning Services" + " Services" read "Cleaning Services Services".
             const insertTitle = /services?$/i.test(parentCat.name.trim())
                 ? parentCat.name.trim()
                 : `${parentCat.name.trim()} Services`;
-            const insertDesc  = `Professional ${parentCat.name} services including ${options.map(o => o.name).join(', ')}.`;
+            const insertDesc  = options.length
+                ? `Professional ${parentCat.name} services including ${options.map(o => o.name).join(', ')}.`
+                : `Professional ${parentCat.name} services.`;
 
             const { data, error } = await supabase
                 .from('services')
@@ -332,8 +340,14 @@ router.put('/:id', authenticateToken, async (req, res) => {
     if (service_type !== undefined) updateData.service_type = service_type;
     if (pricing_type !== undefined) updateData.pricing_type = pricing_type;
     
-    // Map service_options to updateData
-    if (service_options !== undefined) updateData.service_options = service_options;
+    // The listing's priced services: checked and tidied here, and the card's
+    // "from" price follows the cheapest one.
+    if (service_options !== undefined) {
+        const checked = normalizeServiceOptions(service_options, { requirePrices: status === 'active' });
+        if (checked.error) return res.status(400).json({ error: checked.error, code: checked.code });
+        updateData.service_options = checked.options;
+        if (checked.options.length) updateData.price = fromPrice(checked.options);
+    }
     if (is_skill_swap_available !== undefined) updateData.is_skill_swap_available = is_skill_swap_available;
 
     // Providers can set their service active/inactive directly (no admin approval needed)

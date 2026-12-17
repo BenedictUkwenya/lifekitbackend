@@ -96,7 +96,7 @@ const FALLBACK_MODELS = [
   'gemini-3.1-flash-lite-preview',
 ];
 
-const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants to create a service. Based on their prompt, generate a professional title, a matching category (from: Theatre, Sport, Festival, Tourism, Music, Food, Plumbing, Electrical, Cleaning, Laundry, Hairdressing / Braiding / Barbers, Makeup Artists, Nail Techs, Personal Chef, Grocery Shoppers & Runners, Baby sitters, Pet Sitters, Event Companions, Movers, Painter, Handyman, Tour guide, Tutors, Roommate Matching Help, Activity Partners), a suggested hourly price in Georgian lari (GEL, a realistic Tbilisi market rate), and a short professional description. You MUST return ONLY valid JSON in this exact format:
+const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants to create a service. Based on their prompt, generate a professional title, a matching category (from: Activity Partners, Baby sitters, Cleaning Services, Communication & Language, Electrical, Event & Lifestyle, Fitness & Wellness, Grocery Shoppers & Runners, Hairdressing / Braiding / Barbers, Handyman & Appliance Repairs, Lashes & Brows, Makeup Artists, Nail Techs, Personal Chef, Pet Sitters, Photography & Videography, Plumbing, Relocation Service, Tech & Digital Help, Tour guide, Transportation & Moving, Tutoring & Academic Support), a suggested hourly price in Georgian lari (GEL, a realistic Tbilisi market rate), and a short professional description. You MUST return ONLY valid JSON in this exact format:
 {
   "title": "string",
   "category": "string",
@@ -428,7 +428,7 @@ router.post('/onboarding-plan', authenticateToken, async (req, res) => {
   // ── 1. Fetch platform context ──────────────────────────────────────────────
   const [{ data: groups }, { data: categories }] = await Promise.all([
     supabaseAdmin.from('groups').select('id, name, description').limit(20),
-    supabaseAdmin.from('service_categories').select('name').limit(20),
+    supabaseAdmin.from('service_categories').select('*').is('parent_category_id', null).limit(40),
   ]);
 
   // NOTE: The canonical plan is always generated and stored in English so that
@@ -439,7 +439,7 @@ router.post('/onboarding-plan', authenticateToken, async (req, res) => {
   const systemPrompt = `You are the LifeKit Onboarding AI. Generate a 7-Day Success Plan for a new user.
 
 EXISTING COMMUNITIES: ${JSON.stringify(groups ?? [])}
-EXISTING CATEGORIES: ${JSON.stringify(categories ?? [])}
+EXISTING CATEGORIES: ${JSON.stringify((categories ?? []).filter((c) => c.is_active !== false).map((c) => ({ name: c.name })))}
 
 Rules:
 1. For 'communities': if an existing community matches the user's interests, return its exact 'id' and set 'is_new' to false. If none match well, suggest a new one with 'id' set to null and 'is_new' set to true.
@@ -593,7 +593,7 @@ router.get('/opportunities', authenticateToken, requirePremiumAI, async (req, re
         supabaseAdmin.from('profiles').select('bio, country').eq('id', userId).single(),
         // Unsaved drafts aren't offered yet.
         supabaseAdmin.from('services').select('title, category_id').eq('provider_id', userId).neq('status', 'draft').limit(20),
-        supabaseAdmin.from('service_categories').select('id, name').limit(40),
+        supabaseAdmin.from('service_categories').select('*').is('parent_category_id', null).limit(40),
       ]);
 
     if (profileError) {
@@ -610,12 +610,12 @@ router.get('/opportunities', authenticateToken, requirePremiumAI, async (req, re
 
     // ── 2. Categories they don't offer yet (platform trends) ────────────────
     const offeredCats = new Set((myServices || []).map((s) => String(s.category_id)));
-    const openCats = (categories || []).filter((c) => !offeredCats.has(String(c.id)));
+    const openCats = (categories || []).filter((c) => c.is_active !== false && !offeredCats.has(String(c.id)));
 
     const categoriesList =
       openCats.length > 0
         ? openCats.map((c) => c.name).join(', ')
-        : 'Cleaning, Tutoring, Hairdressing, Plumbing, Personal Chef, Pet Sitting, Laundry, Handyman, Grocery Shopping, Event Companion';
+        : 'Cleaning Services, Tutoring & Academic Support, Hairdressing / Braiding / Barbers, Plumbing, Personal Chef, Pet Sitters, Handyman & Appliance Repairs, Grocery Shoppers & Runners, Photography & Videography, Lashes & Brows';
 
     // ── 3. Build Gemini prompt ───────────────────────────────────────────────
     const lang = getLang(req);
@@ -837,7 +837,7 @@ LOCATION: ${marketCity} (Georgia is the country in the South Caucasus, NOT the U
 LOCAL TIME: ${local_time.trim()}
 
 Return ONLY valid JSON in this exact format:
-{ "insight": "...", "category_suggestion": "You MUST pick EXACTLY ONE from this list: 'Tourism', 'Food', 'Event', 'Hair', 'Health', 'Tech', 'Cleaning', 'Laundry', 'Plumbing'. Do not invent new categories." }
+{ "insight": "...", "category_suggestion": "You MUST pick EXACTLY ONE from this list: 'Tourism', 'Food', 'Event', 'Hair', 'Fitness', 'Tech', 'Cleaning', 'Photography', 'Plumbing'. Do not invent new categories." }
 The "category_suggestion" value MUST remain in English (it's used as an identifier). The "insight" field is shown to the user.
 Do not include markdown, code fences, or any explanation outside the JSON object.
 

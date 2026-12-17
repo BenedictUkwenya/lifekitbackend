@@ -131,7 +131,9 @@ router.get('/:serviceId', async (req, res) => {
 
       return {
         ...review,
-        verified: review.bookings?.status === 'completed',
+        // Every review comes from a finished booking (POST / checks it), so a
+        // review tied to a booking is a verified one, also after payout.
+        verified: Boolean(review.booking_id),
         bookings: undefined
       };
     });

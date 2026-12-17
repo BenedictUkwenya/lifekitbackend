@@ -3,6 +3,7 @@ const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase'); // Using Admin to bypass RLS
 const authenticateToken = require('../middleware/authMiddleware');
 const { t, getUserLang } = require('../utils/translate');
+const { maskContacts } = require('../services/contactMask');
 const {
   BOOKING_STATUS,
   normalizeBookingStatus,
@@ -257,7 +258,8 @@ router.post('/message', authenticateToken, async (req, res) => {
   }
   if (!text && !imageUrl) return res.status(400).json({ error: 'Message is empty.' });
   if (text.length > 2000) return res.status(400).json({ error: 'Message is too long.' });
-  const content = text || PHOTO_PLACEHOLDER;
+  let content = text || PHOTO_PLACEHOLDER;
+  let masked = false;
 
   try {
     // 1. Fetch Booking — and make sure the sender is part of it.
@@ -271,6 +273,12 @@ router.post('/message', authenticateToken, async (req, res) => {
 
     if (closedStatuses.has(normalizedStatus)) {
       return res.status(403).json({ error: "This conversation is closed because the service is finished." });
+    }
+
+    // Until the provider confirms, contact details stay hidden so the deal
+    // (and its protection) stays on LifeKit.
+    if (text && normalizeBookingStatus(booking.status) === BOOKING_STATUS.REQUESTED) {
+      ({ text: content, masked } = maskContacts(text));
     }
 
     // 3. Determine Receiver
@@ -313,7 +321,7 @@ router.post('/message', authenticateToken, async (req, res) => {
     // 6. Update Booking Timestamp (to bubble conversation to top)
     await supabaseAdmin.from('bookings').update({ updated_at: new Date() }).eq('id', booking_id);
 
-    res.status(201).json({ message: "Sent" });
+    res.status(201).json({ message: "Sent", masked, content });
 
   } catch (error) {
     console.error("Chat Error:", error);

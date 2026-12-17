@@ -64,18 +64,12 @@ function groupCreateLimit(profile, settings, now = new Date()) {
 }
 
 /**
- * Commission on a Helper's booking: the launch rate for their first
- * provider_commission_launch_days (counted from approval, else sign-up),
- * then the after-launch rate.
+ * Commission on a Helper's booking: one standard rate on every successful
+ * transaction (decided 17 Dec 2026: no launch period, no automatic increase).
+ * profile and at are kept so callers don't change if the rule ever does.
  */
-function commissionPercentFor(profile, at, settings) {
-  const launch = Number(settings.provider_commission_percent) || 0;
-  const after = settings.provider_commission_after_percent ?? launch;
-  const start = Date.parse(profile?.provider_reviewed_at || profile?.provider_submitted_at || profile?.created_at || '');
-  if (!Number.isFinite(start)) return launch;
-  const when = Date.parse(at || '') || Date.now();
-  const end = start + (Number(settings.provider_commission_launch_days) || 0) * 86400000;
-  return when < end ? launch : Number(after) || 0;
+function commissionPercentFor(_profile, _at, settings) {
+  return Number(settings.provider_commission_percent) || 0;
 }
 
 /** Marks listings / groups parked by a downgrade ("saved but hidden"). */
@@ -131,7 +125,6 @@ function planCatalog(settings) {
     service_fee_percent: settings.service_fee_percent,
     bank_fee_percent: settings.bank_fee_percent,
     commission_percent: settings.provider_commission_percent,
-    commission_launch_days: settings.provider_commission_launch_days,
     newcomer: [
       plan('free', 0, {
         groups_created: settings.free_groups_created,

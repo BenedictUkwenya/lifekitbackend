@@ -104,6 +104,7 @@ app.use('/feeds', feedRoutes);
 // Plans bought through Apple / Google.
 app.use('/store', require('./src/routes/storeRoutes'));
 app.use('/chats', chatRoutes); 
+app.use('/enquiries', require('./src/routes/enquiryRoutes')); // "Ask a question" before booking (contact details hidden)
 app.use('/reviews', reviewRoutes);
 app.use('/upgrades', upgradeRoutes);
 app.use('/ai', aiLimiter, aiRoutes);

@@ -532,7 +532,17 @@ router.post('/categories', async (req, res) => {
 router.delete('/categories/:id', async (req, res) => {
   try {
     const { error } = await supabaseAdmin.from('service_categories').delete().eq('id', req.params.id);
-    if (error) throw error;
+    if (error) {
+      // Still used by listings (or sub-categories): hide it instead, so old
+      // listings and bookings keep their link (needs is_active, 20261221).
+      if (error.code === '23503') {
+        const { error: hideError } = await supabaseAdmin.from('service_categories')
+          .update({ is_active: false }).or(`id.eq.${req.params.id},parent_category_id.eq.${req.params.id}`);
+        if (hideError) throw hideError;
+        return res.json({ message: 'Hidden (still used by listings)', hidden: true });
+      }
+      throw error;
+    }
     res.json({ message: 'Deleted' });
   } catch (error) {
     res.status(500).json({ error: error.message });

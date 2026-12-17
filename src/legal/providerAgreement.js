@@ -287,11 +287,54 @@ const VERSIONS = {
   },
 };
 
+// Version 4 (17 Dec 2026, draft for the Director's approval): the same text as
+// version 3 with two paragraphs replaced — a standard 3% commission on every
+// successful booking (no launch period, no automatic increase), and a fuller
+// rule against taking LifeKit customers off the platform. Not live until an
+// admin raises provider_agreement_version to 4.
+const V4_CHANGES = [
+  {
+    from: /^Platform Fees\. During the launch period/,
+    en: 'Platform Fees. Rosclan charges you a commission of 3% of the Service Price on each successful booking (a booking that is completed, or a late cancellation for which you receive a payout). There is no introductory period and the rate does not rise automatically. The current rate is always shown in the app. Rosclan may also offer optional paid plans for providers. We will tell you at least 30 days before any fee starts or changes, and you can end this agreement before then if you do not accept it.',
+    ka: 'პლატფორმის საფასურები. Rosclan გიწესებთ საკომისიოს მომსახურების ფასის 3%-ის ოდენობით თითოეულ წარმატებულ ჯავშანზე (დასრულებულ ჯავშანზე, ან გვიან გაუქმებაზე, რომლისთვისაც ანაზღაურებას იღებთ). შესავალი პერიოდი არ არსებობს და განაკვეთი ავტომატურად არ იზრდება. მოქმედი განაკვეთი ყოველთვის ნაჩვენებია აპლიკაციაში. Rosclan-მა შეიძლება ასევე შემოგთავაზოთ არასავალდებულო ფასიანი გეგმები მიმწოდებლებისთვის. ნებისმიერი საფასურის დაწესებამდე ან შეცვლამდე მინიმუმ 30 დღით ადრე გაცნობებთ და, თუ არ ეთანხმებით, შეგიძლიათ მანამდე შეწყვიტოთ ეს ხელშეკრულება.',
+  },
+  {
+    from: /^You must not ask customers to pay you outside LifeKit/,
+    en: 'You must not ask customers to pay you outside LifeKit for a service booked through LifeKit. You must not use LifeKit to find customers and then move them off the platform to avoid the Platform Fee or the Service Fee: for 12 months after you first contact a customer through LifeKit (by message, enquiry or booking), you must not offer or accept bookings from that customer outside LifeKit for the kinds of services you list on LifeKit, and before a booking is confirmed you must not share or ask for phone numbers, email addresses, social media or other contact details. If you break this rule, Rosclan may charge you the Platform Fee that would have been due, hide or remove your listings, or end this agreement. You are responsible for registering and paying any tax due on your income from LifeKit.',
+    ka: 'დაუშვებელია, LifeKit-ის საშუალებით დაჯავშნილ მომსახურებაზე მომხმარებლებს მოსთხოვოთ LifeKit-ის გარეთ გადახდა. დაუშვებელია LifeKit-ის გამოყენება მომხმარებლების მოსაძებნად და შემდეგ მათი პლატფორმის გარეთ გაყვანა პლატფორმის საფასურის ან მომსახურების საფასურის თავიდან ასაცილებლად: მომხმარებელთან LifeKit-ით პირველი კონტაქტიდან (შეტყობინებით, შეკითხვით ან ჯავშნით) 12 თვის განმავლობაში არ შეგიძლიათ ამ მომხმარებელს შესთავაზოთ ან მისგან მიიღოთ ჯავშნები LifeKit-ის გარეთ იმ სახის მომსახურებაზე, რომელსაც LifeKit-ზე სთავაზობთ, ხოლო ჯავშნის დადასტურებამდე არ შეგიძლიათ გაუზიაროთ ან სთხოვოთ ტელეფონის ნომერი, ელფოსტა, სოციალური ქსელები ან სხვა საკონტაქტო მონაცემები. ამ წესის დარღვევის შემთხვევაში Rosclan-ს შეუძლია დაგაკისროთ პლატფორმის საფასური, რომელიც უნდა გადაგეხადათ, დამალოს ან წაშალოს თქვენი განცხადებები ან შეწყვიტოს ეს ხელშეკრულება. LifeKit-იდან მიღებულ შემოსავალზე გადასახადების რეგისტრაციასა და გადახდაზე პასუხისმგებელი ხართ თქვენ.',
+  },
+];
+
+function v4Blocks(enBlocks, texts, lang) {
+  return enBlocks.map((b, i) => {
+    const change = V4_CHANGES.find((c) => c.from.test(b.text));
+    return change ? change[lang] : texts[i];
+  });
+}
+
+VERSIONS[4] = {
+  ...VERSIONS[3],
+  version: 4,
+  subtitle: 'Version 4  ·  December 2026',
+  blocks: (() => {
+    const texts = v4Blocks(VERSIONS[3].blocks, VERSIONS[3].blocks.map((x) => x.text), 'en');
+    return VERSIONS[3].blocks.map((x, i) => ({ ...x, text: texts[i] }));
+  })(),
+};
+
 // Display translations (draft, not lawyer-checked). The English text is what
 // providers sign and what the signed PDF holds; a translation is only shown
 // when it has exactly one text per English block.
+const KA_V3 = require('./providerAgreement.v3.ka.json');
 const TRANSLATIONS = {
-  3: { ka: require('./providerAgreement.v3.ka.json') },
+  3: { ka: KA_V3 },
+  4: {
+    ka: {
+      ...KA_V3,
+      subtitle: 'ვერსია 4  ·  დეკემბერი 2026',
+      blocks: v4Blocks(VERSIONS[3].blocks, KA_V3.blocks, 'ka'),
+    },
+  },
 };
 
 function englishAgreement(version) {

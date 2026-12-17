@@ -47,8 +47,8 @@ async function buildDailyPayouts(now = new Date(), { force = false } = {}) {
   });
   if (!due.length) return { payout_date: payoutDate, payouts: 0, total: 0 };
 
-  // Commission: the launch rate for each Helper's first N days, then the
-  // after-launch rate (config/plans.js commissionPercentFor).
+  // Commission: one standard rate on every successful booking
+  // (config/plans.js commissionPercentFor).
   const dueProviderIds = [...new Set(due.map((b) => b.provider_id))];
   const { data: commissionProfiles } = await supabaseAdmin.from('profiles')
     .select('id, created_at, provider_submitted_at, provider_reviewed_at').in('id', dueProviderIds);
