@@ -14,7 +14,7 @@ Complete these steps before production email sending works.
 |----------|----------|---------|
 | `RESEND_API_KEY` | Yes | `re_...` |
 | `RESEND_FROM_EMAIL` | Yes | `LifeKit <hello@lifekithub.com>` |
-| `RESEND_REPLY_TO` | No | `support@lifekithub.com` |
+| `RESEND_REPLY_TO` | No | `hello@lifekithub.com` |
 | `APP_WEB_URL` | Yes | `https://www.lifekithub.com` |
 | `PROVIDER_WEB_RESET_URL` | No | `https://www.lifekithub.com/reset-password` |
 | `CRON_SECRET` | Yes (for crons) | random secret string |

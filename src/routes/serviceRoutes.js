@@ -695,7 +695,7 @@ router.get('/provider/:providerId', async (req, res) => {
         // Fetch provider profile separately
         const { data: profile } = await supabase
             .from('profiles')
-            .select('full_name, profile_picture_url, nationality')
+            .select('full_name, profile_picture_url, nationality, bio, created_at')
             .eq('id', providerId)
             .single();
 

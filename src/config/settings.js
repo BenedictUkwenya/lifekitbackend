@@ -31,6 +31,8 @@ const DEFAULTS = {
   service_edit_limit: { value: 0, type: 'number', min: 0, max: 50, label: 'Edits allowed on a live listing (0 = no limit; edits still wait for review; price changes never count)' },
   free_groups_created: { value: 2, type: 'number', min: 0, max: 100, label: 'Groups a LifeKit Free member can create' },
   gracy_daily_limit_free: { value: 0, type: 'number', min: 0, max: 1000, label: 'Gracy messages per day on LifeKit Free (0 = Gracy not included on Free)' },
+  // New providers' free trial of the paid plan, in days (was 90 until 17 Dec 2026).
+  new_provider_trial_days: { value: 30, type: 'number', min: 0, max: 365, label: 'Free trial for new providers (days)' },
   paid_plans_enabled: { value: false, type: 'boolean', label: 'Paid plans can be bought (off until launch date)' },
   plan_lifekit_plus_monthly: { value: 12, type: 'number', min: 0, max: 1000, label: 'LifeKit Plus price (GEL / month)' },
   plan_helper_plus_monthly: { value: 15, type: 'number', min: 0, max: 1000, label: 'Helper Plus price (GEL / month)' },

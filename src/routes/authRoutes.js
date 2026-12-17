@@ -4,6 +4,14 @@ const router = express.Router();
 const { emailLimiter } = require('../middleware/rateLimits');
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const { getSettings } = require('../config/settings');
+
+/** End of a new account's free trial, from the admin setting (default 30 days). */
+async function trialEndFromNow() {
+  const days = Number((await getSettings()).new_provider_trial_days);
+  const d = Number.isFinite(days) && days >= 0 ? days : 30;
+  return new Date(Date.now() + d * 24 * 60 * 60 * 1000).toISOString();
+}
 const emailService = require('../services/emailService');
 
 function normalizeLang(raw) {
@@ -153,9 +161,10 @@ router.post('/signup', emailLimiter, async (req, res) => {
       if (linkData.user) {
           const isEarlyAdopterProvider = is_provider_signup === true && is_web_signup === true;
 
-          const trialEndDate = !isEarlyAdopterProvider
-              ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString()
-              : null;
+          // Same length for everyone: app sign-ups get a trial, website
+          // providers get Pro for that long (it used to be 90 days / a year).
+          const trialEnd = await trialEndFromNow();
+          const trialEndDate = !isEarlyAdopterProvider ? trialEnd : null;
 
           const profilePayload = {
               id: linkData.user.id,
@@ -169,7 +178,7 @@ router.post('/signup', emailLimiter, async (req, res) => {
               is_founding_member: true,
               // Early-adopter Pro is a given plan (granted_*), so store events never lower it.
               ...(isEarlyAdopterProvider && (() => {
-                  const until = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+                  const until = trialEnd;
                   return { subscription_expiry: until, granted_tier: 'pro', granted_expiry: until };
               })()),
               ...(trialEndDate && {
@@ -722,7 +731,7 @@ router.post('/ensure-social-profile', async (req, res) => {
         email: user.email,
         profile_picture_url: avatarUrl,
         is_founding_member: true,
-        trial_end_date: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+        trial_end_date: await trialEndFromNow(),
       },
       { onConflict: 'id', ignoreDuplicates: true }
     );
