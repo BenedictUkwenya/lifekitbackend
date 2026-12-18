@@ -7,6 +7,40 @@ const authenticateToken = require('../middleware/authMiddleware'); // Ensure thi
 const { getSettings } = require('../config/settings');
 const { groupCreateLimit, newcomerTier, PLAN_HIDDEN, withNewcomerPlan } = require('../config/plans');
 const { enforceGroups } = require('../services/planEnforcement');
+const { notifyUser } = require('../services/notificationService');
+
+/**
+ * Private groups are members-only: a non-member sees the name and picture,
+ * nothing inside. Returns { group, member } or sends 403/404 and returns null.
+ */
+async function requireGroupAccess(res, groupId, userId) {
+  const { data: group } = await supabaseAdmin.from('groups')
+    .select('id, is_private, anyone_can_post, creator_id').eq('id', groupId).maybeSingle();
+  if (!group) {
+    res.status(404).json({ error: 'Group not found.', code: 'not_found' });
+    return null;
+  }
+  const { data: member } = await supabaseAdmin.from('group_members')
+    .select('is_admin').eq('group_id', groupId).eq('user_id', userId).maybeSingle();
+  if (group.is_private && !member) {
+    res.status(403).json({ error: 'This group is private. Ask to join and an admin will approve you.', code: 'private_group' });
+    return null;
+  }
+  return { group, member };
+}
+
+/** The group a group post belongs to, for the access check. */
+async function groupIdOfPost(postId) {
+  const { data } = await supabaseAdmin.from('group_posts').select('group_id').eq('id', postId).maybeSingle();
+  return data?.group_id || null;
+}
+
+/** Admins of a group (who approve join requests). */
+async function groupAdminIds(groupId) {
+  const { data } = await supabaseAdmin.from('group_members')
+    .select('user_id').eq('group_id', groupId).eq('is_admin', true);
+  return (data || []).map(r => r.user_id);
+}
 
 /**
  * Group creation limit (plans brief): joining is unlimited on every plan;
@@ -756,10 +790,31 @@ router.get('/groups/:id', authenticateToken, async (req, res) => {
         .select('id', { count: 'exact', head: true }).eq('group_id', groupId),
     ]);
 
+    // A private group shows strangers its name and picture only.
+    const hideInside = group.is_private && !member;
+    let requestPending = false;
+    let pendingRequests = 0;
+    if (!member) {
+      const { data: reqRow } = await supabaseAdmin.from('group_join_requests')
+        .select('status').eq('group_id', groupId).eq('user_id', userId).maybeSingle();
+      requestPending = reqRow?.status === 'pending';
+    } else if (member.is_admin && group.is_private) {
+      const { count } = await supabaseAdmin.from('group_join_requests')
+        .select('id', { count: 'exact', head: true }).eq('group_id', groupId).eq('status', 'pending');
+      pendingRequests = count || 0;
+    }
+
     res.json({
-      group: { ...group, member_count: memberCount || 0, members_count: memberCount || 0 },
+      group: {
+        ...group,
+        ...(hideInside ? { description: null } : {}),
+        member_count: memberCount || 0,
+        members_count: memberCount || 0,
+      },
       isMember: !!member,
-      isAdmin: member?.is_admin || false
+      isAdmin: member?.is_admin || false,
+      requestPending,
+      pendingRequests,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -837,6 +892,30 @@ router.post('/groups/:id/join', authenticateToken, async (req, res) => {
     if (target?.hidden_reason === PLAN_HIDDEN) {
       return res.status(403).json({ error: 'This group is paused right now.', code: 'group_paused' });
     }
+    if (!target) return res.status(404).json({ error: 'Group not found.', code: 'not_found' });
+
+    // Private: ask the group's admins instead of joining straight away.
+    if (target.is_private) {
+      const { error: reqErr } = await supabaseAdmin.from('group_join_requests')
+        .upsert({ group_id: groupId, user_id: userId, status: 'pending', created_at: new Date().toISOString() },
+          { onConflict: 'group_id,user_id' });
+      if (reqErr) {
+        console.error('join request:', reqErr.message);
+        return res.status(503).json({ error: 'Join requests are not available yet. Please try again later.', code: 'join_requests_unavailable' });
+      }
+      const { data: me } = await supabaseAdmin.from('profiles').select('full_name').eq('id', userId).maybeSingle();
+      const admins = await groupAdminIds(groupId);
+      await Promise.all(admins.map(adminId => notifyUser({
+        userId: adminId,
+        title: 'New request to join your group',
+        message: `${me?.full_name || 'Someone'} asked to join "${target.name}".`,
+        type: 'group_join_request',
+        referenceId: groupId,
+        skipEmail: true,
+      }).catch(() => {})));
+      return res.status(202).json({ message: 'Request sent. An admin will review it.', requested: true, code: 'join_requested' });
+    }
+
     const { error } = await supabaseAdmin
       .from('group_members')
       .insert({ group_id: groupId, user_id: userId });
@@ -859,6 +938,7 @@ router.get('/groups/:id/posts', authenticateToken, async (req, res) => {
   const userId = req.user.id;
 
   try {
+    if (!(await requireGroupAccess(res, groupId, userId))) return;
     const { data: posts, error } = await supabaseAdmin
       .from('group_posts')
       .select(`
@@ -907,7 +987,9 @@ router.post('/groups/:id/posts', authenticateToken, async (req, res) => {
   }
 
   try {
-    const { data: group } = await supabaseAdmin.from('groups').select('*').eq('id', groupId).single();
+    const access = await requireGroupAccess(res, groupId, userId);
+    if (!access) return;
+    const { group } = access;
     if (!group.anyone_can_post) {
       const { data: member } = await supabaseAdmin.from('group_members')
         .select('is_admin').eq('group_id', groupId).eq('user_id', userId).single();
@@ -933,6 +1015,7 @@ router.post('/groups/:id/posts', authenticateToken, async (req, res) => {
 // GET /groups/:id/members - Get list of members
 router.get('/groups/:id/members', authenticateToken, async (req, res) => {
   try {
+    if (!(await requireGroupAccess(res, req.params.id, req.user.id))) return;
     const { data, error } = await supabaseAdmin
       .from('group_members')
       .select('*, profiles(id, full_name, profile_picture_url, username)')
@@ -1028,6 +1111,7 @@ router.post('/groups/posts/:postId/like', authenticateToken, async (req, res) =>
   const userId = req.user.id;
 
   try {
+    if (!(await requireGroupAccess(res, await groupIdOfPost(postId), userId))) return;
     const { data: existing } = await supabaseAdmin
       .from('group_post_likes').select('*').eq('post_id', postId).eq('user_id', userId).maybeSingle();
 
@@ -1075,6 +1159,7 @@ router.delete('/groups/posts/:postId/comments/:commentId', authenticateToken, as
 // --- GROUP POST COMMENTS ---
 router.get('/groups/posts/:postId/comments', authenticateToken, async (req, res) => {
   try {
+    if (!(await requireGroupAccess(res, await groupIdOfPost(req.params.postId), req.user.id))) return;
     const { data, error } = await supabaseAdmin
       .from('group_comments')
       .select('*, profiles(full_name, profile_picture_url)')
@@ -1092,6 +1177,7 @@ router.post('/groups/posts/:postId/comments', authenticateToken, async (req, res
   try {
     const userId = req.user.id;
     const postId = req.params.postId;
+    if (!(await requireGroupAccess(res, await groupIdOfPost(postId), userId))) return;
 
     const { data, error } = await supabaseAdmin
       .from('group_comments')
@@ -1136,6 +1222,81 @@ router.post('/groups/posts/:postId/comments', authenticateToken, async (req, res
 
     res.status(201).json(data);
   } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
+// ── Join requests (private groups) ─────────────────────────────────────────
+async function requireGroupAdmin(res, groupId, userId) {
+  const { data: m } = await supabaseAdmin.from('group_members')
+    .select('is_admin').eq('group_id', groupId).eq('user_id', userId).maybeSingle();
+  if (!m?.is_admin) {
+    res.status(403).json({ error: 'Only group admins can do this.', code: 'not_group_admin' });
+    return false;
+  }
+  return true;
+}
+
+// GET /groups/:id/requests - pending join requests (admins)
+router.get('/groups/:id/requests', authenticateToken, async (req, res) => {
+  try {
+    if (!(await requireGroupAdmin(res, req.params.id, req.user.id))) return;
+    const { data, error } = await supabaseAdmin.from('group_join_requests')
+      .select('user_id, created_at, profiles:user_id(id, full_name, profile_picture_url, username)')
+      .eq('group_id', req.params.id).eq('status', 'pending')
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (error) {
+    res.status(500).json({ error: 'Could not load requests.' });
+  }
+});
+
+// POST /groups/:id/requests/:userId/approve | decline (admins)
+router.post('/groups/:id/requests/:userId/:action', authenticateToken, async (req, res) => {
+  const { id: groupId, userId: targetId, action } = req.params;
+  if (!['approve', 'decline'].includes(action)) return res.status(404).json({ error: 'Not found.' });
+  try {
+    if (!(await requireGroupAdmin(res, groupId, req.user.id))) return;
+    const { data: request } = await supabaseAdmin.from('group_join_requests')
+      .select('id, status').eq('group_id', groupId).eq('user_id', targetId).maybeSingle();
+    if (!request || request.status !== 'pending') {
+      return res.status(404).json({ error: 'This request is no longer pending.', code: 'request_not_found' });
+    }
+    const { data: group } = await supabaseAdmin.from('groups').select('name').eq('id', groupId).maybeSingle();
+
+    if (action === 'approve') {
+      const { error: insErr } = await supabaseAdmin.from('group_members').insert({ group_id: groupId, user_id: targetId });
+      if (insErr && insErr.code !== '23505') throw insErr;
+      await supabaseAdmin.from('group_join_requests').delete().eq('id', request.id);
+    } else {
+      await supabaseAdmin.from('group_join_requests').update({ status: 'declined' }).eq('id', request.id);
+    }
+
+    await notifyUser({
+      userId: targetId,
+      title: action === 'approve' ? 'You are in!' : 'Join request declined',
+      message: action === 'approve'
+        ? `Your request to join "${group?.name || 'the group'}" was approved.`
+        : `Your request to join "${group?.name || 'the group'}" was not approved.`,
+      type: action === 'approve' ? 'group_join_approved' : 'group_join_declined',
+      referenceId: groupId,
+      skipEmail: true,
+    }).catch(() => {});
+
+    res.json({ message: action === 'approve' ? 'Approved.' : 'Declined.', status: action === 'approve' ? 'approved' : 'declined' });
+  } catch (error) {
+    res.status(500).json({ error: 'Could not update the request.' });
+  }
+});
+
+// DELETE /groups/:id/request - cancel my own pending request
+router.delete('/groups/:id/request', authenticateToken, async (req, res) => {
+  try {
+    await supabaseAdmin.from('group_join_requests').delete()
+      .eq('group_id', req.params.id).eq('user_id', req.user.id).eq('status', 'pending');
+    res.json({ message: 'Request cancelled.' });
+  } catch (error) {
+    res.status(500).json({ error: 'Could not cancel the request.' });
+  }
 });
 
 // DELETE /groups/:id/leave - Leave a group
