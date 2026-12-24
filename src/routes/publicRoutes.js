@@ -7,6 +7,7 @@
 const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
+const { getSettings } = require('../config/settings');
 
 const SITE = 'https://www.lifekithub.com';
 const APP_STORE = `${SITE}/#get-app`; // switch to the App Store link once the app is live
@@ -94,11 +95,14 @@ function jsonLd(list) {
 
 router.get('/services.json', async (req, res) => {
   try {
-    const { list } = await loadDirectory();
+    const [{ list }, settings] = await Promise.all([loadDirectory(), getSettings()]);
     res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
     res.json({
       source: `${SITE}/services`,
       updated_at: new Date().toISOString(),
+      // The customer's LifeKit booking fee (paid by card); the service price is paid to the provider.
+      booking_fee_percent: Number(settings.service_fee_percent) || 0,
+      booking_fee_min_gel: Number(settings.service_fee_min_gel) || 0,
       services: list.map((s) => ({
         id: s.id,
         title: s.title,
@@ -106,6 +110,8 @@ router.get('/services.json', async (req, res) => {
         subcategory: s.subcategory,
         description: excerpt(s.description, 500),
         price: priceText(s),
+        price_gel: Number(s.price) > 0 && (s.currency || 'GEL').toUpperCase() === 'GEL' ? Number(s.price) : null,
+        hourly: s.pricing_type === 'hourly',
         location: s.location_text || null,
         skill_swap: !!s.is_skill_swap_available,
         rating: Number(s.total_reviews) > 0 ? Number(s.average_rating) : null,
