@@ -102,7 +102,11 @@ function disputeWindow(booking, now, settings) {
  * part. The provider's share is the price inside the captured amount.
  */
 function partialRefundSplit(booking, refundAmount, feePercent) {
-  const charged = roundTetri(Number(booking?.total_amount ?? booking?.total_price));
+  // Card bookings: only the booking fee was held, so the split is all fee.
+  const feeOnly = booking?.payment_method === 'card';
+  const charged = feeOnly
+    ? roundTetri(Number(booking?.service_fee || 0) + Number(booking?.bank_fee || 0))
+    : roundTetri(Number(booking?.total_amount ?? booking?.total_price));
   const refund = roundTetri(refundAmount);
   if (!Number.isFinite(charged) || charged <= 0) {
     throw new RuleError('This booking has no amount to split.', 'nothing_to_split', 400);
@@ -118,7 +122,7 @@ function partialRefundSplit(booking, refundAmount, feePercent) {
   const pct = Number(feePercent) > 0 ? Number(feePercent) : 0;
   // Bookings made before the fee existed have total_amount == total_price.
   const hadFee = Number(booking?.service_fee) > 0 || Number(booking?.total_amount) > Number(booking?.total_price);
-  const servicePrice = hadFee && pct > 0 ? roundTetri(capture / (1 + pct / 100)) : capture;
+  const servicePrice = feeOnly ? 0 : hadFee && pct > 0 ? roundTetri(capture / (1 + pct / 100)) : capture;
   return {
     refund_amount: refund,
     captured_amount: capture,

@@ -68,7 +68,7 @@ async function refundWallet(booking, amount, description) {
 //   partially_captured - part taken, the rest went back to the card
 //   released           - hold dropped, customer charged nothing
 //   refunded           - taken, then refunded (in full or in part)
-const CARD_COLUMNS = 'id, payment_status, flitt_order_id, total_amount, total_price, captured_amount, refunded_amount';
+const CARD_COLUMNS = 'id, payment_method, payment_status, flitt_order_id, total_amount, total_price, service_fee, bank_fee, captured_amount, refunded_amount';
 
 async function recordCard(bookingId, update) {
   const { error } = await supabaseAdmin.from('bookings')

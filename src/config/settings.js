@@ -23,6 +23,7 @@ const DEFAULTS = {
   market_city: { value: 'Tbilisi, Georgia', type: 'string', label: 'Market city (AI City Pulse location)' },
 
   service_fee_percent: { value: 5, type: 'number', min: 0, max: 100, label: 'Customer service fee (%)' },
+  service_fee_min_gel: { value: 0, type: 'number', min: 0, max: 1000, label: 'Minimum booking fee (GEL, 0 = no minimum)' },
   free_plan_services: { value: 1, type: 'number', min: 0, max: 50, label: 'Listings on Helper Free' },
   helper_plus_listings: { value: 3, type: 'number', min: 1, max: 100, label: 'Listings on Helper Plus' },
   photo_changes_need_review: { value: true, type: 'boolean', label: 'Photo changes on a live listing wait for admin review (off = photos update at once)' },

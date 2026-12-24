@@ -18,11 +18,14 @@ const {
   payoutLine, round2, tbilisiDayStart, tbilisiDate, isBusinessDay, certificateState,
 } = require('./compliance');
 
-// Only money that actually reached Rosclan through Flitt is paid out.
-const PAID_OUT_METHODS = ['card'];
+// Paused (Dec 2026 brief): customers pay providers directly and Flitt only
+// takes LifeKit's booking fee, so there is no provider money to pay out.
+// Card bookings must never be paid out: their captured amount is our fee.
+const PAID_OUT_METHODS = [];
 
 async function buildDailyPayouts(now = new Date(), { force = false } = {}) {
   if (!force && !isBusinessDay(now)) return { skipped: 'weekend' };
+  if (!PAID_OUT_METHODS.length) return { skipped: 'payouts_paused' };
   const payoutDate = tbilisiDate(now);
   const { data: existing } = await supabaseAdmin.from('payout_batches').select('id, status')
     .eq('payout_date', payoutDate).maybeSingle();

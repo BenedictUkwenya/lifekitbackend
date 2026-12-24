@@ -37,33 +37,48 @@ function computeBankFee(subtotal, bankPercent) {
 
 /**
  * The full breakdown for a booking, using the current settings.
- * inApp: the customer pays by card through LifeKit, so the bank's commission
- * is added. Direct payments to the Helper (cash / transfer) carry no bank fee.
+ * The customer always pays the service price to the provider directly (cash or
+ * transfer). Only LifeKit's booking fee goes through the card (Flitt, Dec 2026
+ * brief), so inApp adds the bank's commission on the fee alone.
+ * card_amount is what the card is charged: fee + bank fee, or 0.
  */
 async function priceBooking(servicePrice, { inApp = false } = {}) {
-  const { service_fee_percent: feePercent, bank_fee_percent: bankPercent, currency } = await getSettings();
+  const {
+    service_fee_percent: feePercent, service_fee_min_gel: minFee, bank_fee_percent: bankPercent, currency,
+  } = await getSettings();
   const price = roundTetri(servicePrice);
-  const fee = computeServiceFee(price, feePercent);
-  const bankFee = inApp ? computeBankFee(price + fee, bankPercent) : 0;
+  let fee = computeServiceFee(price, feePercent);
+  if (price > 0 && fee > 0 && Number(minFee) > fee) fee = roundTetri(minFee);
+  const bankFee = inApp ? computeBankFee(fee, bankPercent) : 0;
 
   return {
     service_price: price,
     service_fee: fee,
     bank_fee: bankFee,
     total_amount: roundTetri(price + fee + bankFee),
+    card_amount: inApp ? roundTetri(fee + bankFee) : 0,
     service_fee_percent: feePercent,
+    service_fee_min_gel: Number(minFee) || 0,
     bank_fee_percent: inApp ? bankPercent : 0,
     currency,
   };
 }
 
+/** What the card holds for a card booking: LifeKit's fee (+ bank fee), never the service price. */
+function cardAmount(booking) {
+  const amount = Number(booking?.service_fee || 0) + Number(booking?.bank_fee || 0);
+  return Number.isFinite(amount) && amount > 0 ? roundTetri(amount) : 0;
+}
+
 /**
- * What the customer actually paid for a booking. Rows created before the fee
- * existed have no total_amount, so they fall back to total_price.
+ * What went through LifeKit for a booking: for card bookings the fee held on
+ * the card; for legacy wallet / direct rows the whole total. Rows created
+ * before the fee existed have no total_amount, so they fall back to total_price.
  */
 function chargedAmount(booking) {
+  if (booking?.payment_method === 'card') return cardAmount(booking);
   const amount = Number(booking?.total_amount ?? booking?.total_price);
   return Number.isFinite(amount) && amount > 0 ? roundTetri(amount) : 0;
 }
 
-module.exports = { roundTetri, computeServiceFee, computeBankFee, priceBooking, chargedAmount };
+module.exports = { roundTetri, computeServiceFee, computeBankFee, priceBooking, chargedAmount, cardAmount };

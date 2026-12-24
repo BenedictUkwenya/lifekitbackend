@@ -245,13 +245,38 @@ router.post('/', authenticateToken, async (req, res) => {
     // Clients pay providers directly unless in-app payments are switched on
     // (see config/payments.js). Free bookings (swaps) never touch a wallet.
     // Paying in the app adds the bank's card commission (customer pays it).
-    // Only app builds that have the card payment screen send card_checkout;
-    // older builds keep booking with direct payment.
-    const cardCapable = CARD_PAYMENTS && req.body.card_checkout === true;
+    // Only builds with the fee-only checkout (provider paid directly, card
+    // charged just the booking fee, Terms tick) send fee_checkout. Older
+    // builds sent card_checkout for a full-price card flow that no longer
+    // exists, so they keep booking with direct payment.
+    const cardCapable = CARD_PAYMENTS && req.body.fee_checkout === true;
     const quote = await priceBooking(price, { inApp: (cardCapable || IN_APP_PAYMENTS) && Number(price) > 0 });
     chargeAmount = quote.total_amount;
-    const payByCard = cardCapable && quote.total_amount > 0;
+    const payByCard = cardCapable && quote.card_amount > 0;
     const payInApp = !payByCard && IN_APP_PAYMENTS && quote.total_amount > 0;
+
+    // How the customer pays the provider (Dec 2026 brief): cash or bank
+    // transfer, one of the methods the provider accepts. Sent by new builds.
+    let providerPaymentMethod = null;
+    if (req.body.provider_payment_method != null) {
+      providerPaymentMethod = String(req.body.provider_payment_method);
+      if (!['cash', 'transfer'].includes(providerPaymentMethod)) {
+        return res.status(400).json({ error: 'Choose cash or bank transfer.', code: 'bad_provider_payment_method' });
+      }
+      const { data: accepts } = await supabaseAdmin.from('payment_details')
+        .select('accepts_cash, accepts_transfer').eq('user_id', service.provider_id).maybeSingle();
+      // A provider who hasn't chosen yet takes cash.
+      const ok = providerPaymentMethod === 'cash' ? (!accepts || accepts.accepts_cash) : !!accepts?.accepts_transfer;
+      if (!ok) {
+        return res.status(400).json({ error: 'This provider does not accept that payment method.', code: 'provider_payment_method_not_accepted' });
+      }
+    }
+
+    // Flitt requires the customer to agree to the Terms and the refund policy
+    // before the booking fee is charged.
+    if (payByCard && req.body.terms_accepted !== true) {
+      return res.status(400).json({ error: 'Please agree to the Terms and Privacy Policy to continue.', code: 'terms_required' });
+    }
 
     if (payInApp) {
     const { data: clientWallet, error: walletFetchError } = await supabaseAdmin
@@ -312,6 +337,10 @@ router.post('/', authenticateToken, async (req, res) => {
         client_confirmed: false,
         provider_confirmed: false,
         payment_method: payByCard ? 'card' : payInApp ? 'wallet' : 'direct',
+        // Only sent when present, so older builds keep working before the
+        // 20261224_fee_only_payments.sql migration is applied.
+        ...(providerPaymentMethod ? { provider_payment_method: providerPaymentMethod } : {}),
+        ...(req.body.terms_accepted === true ? { terms_accepted_at: new Date().toISOString() } : {}),
     };
 
     // Card: the booking is created only once Flitt confirms the hold
@@ -719,7 +748,7 @@ router.get('/:id/cancellation', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   try {
     const { data: booking } = await supabaseAdmin
-      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, payment_method')
+      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, service_fee, bank_fee, payment_method')
       .eq('id', id).maybeSingle();
     if (!booking || (booking.client_id !== userId && booking.provider_id !== userId)) {
       return res.status(404).json({ error: 'Booking not found.' });
@@ -759,7 +788,7 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
 
   try {
     const { data: booking } = await supabaseAdmin
-      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, service_fee, payment_method, services(title)')
+      .from('bookings').select('id, client_id, provider_id, status, scheduled_time, total_price, total_amount, service_fee, bank_fee, payment_method, services(title)')
       .eq('id', id).maybeSingle();
     if (!booking || booking.client_id !== clientId) {
       return res.status(404).json({ error: 'Booking not found.' });
@@ -840,7 +869,8 @@ router.put('/:id/paid', authenticateToken, async (req, res) => {
     if (!booking || (booking.client_id !== userId && booking.provider_id !== userId)) {
       return res.status(404).json({ error: 'Booking not found.' });
     }
-    if (booking.payment_method !== 'direct' || !(Number(booking.total_price) > 0)) {
+    // Card bookings hold only LifeKit's fee; the service price is still paid directly.
+    if (!['direct', 'card'].includes(booking.payment_method) || !(Number(booking.total_price) > 0)) {
       return res.status(409).json({ error: 'This booking has no direct payment to record.' });
     }
     if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED, BOOKING_STATUS.DISPUTED].includes(normalizeBookingStatus(booking.status))) {

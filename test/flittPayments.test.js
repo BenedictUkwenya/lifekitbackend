@@ -73,26 +73,27 @@ function reset() {
 }
 const heldBooking = (extra = {}) => ({
   id: 'bk1', payment_method: 'card', payment_status: 'held', flitt_order_id: 'lk-x',
-  total_amount: 63, total_price: 60, status: 'completed', ...extra,
+  // 60 GEL service paid to the provider directly; the card holds only the 3 GEL fee.
+  total_amount: 63, total_price: 60, service_fee: 3, status: 'completed', ...extra,
 });
 
-test('free cancel drops the hold in full', async () => {
+test('free cancel drops the fee hold in full', async () => {
   reset();
   rows.bookings = [heldBooking({ status: 'cancelled' })];
   const r = await settle(rows.bookings[0], PAYMENT_ACTION.RELEASE);
-  assert.deepEqual(calls, [['reverse', 'lk-x', 63]]);
+  assert.deepEqual(calls, [['reverse', 'lk-x', 3]]);
   assert.equal(r.moved, true);
   assert.equal(rows.bookings[0].payment_status, 'released');
 });
 
-test('completion captures the full amount once', async () => {
+test('completion captures the booking fee once, never the service price', async () => {
   reset();
   rows.bookings = [heldBooking()];
   await settle(rows.bookings[0], PAYMENT_ACTION.CAPTURE);
   await settle(rows.bookings[0], PAYMENT_ACTION.CAPTURE); // second call: already taken
-  assert.deepEqual(calls, [['capture', 'lk-x', 63]]);
+  assert.deepEqual(calls, [['capture', 'lk-x', 3]]);
   assert.equal(rows.bookings[0].payment_status, 'captured');
-  assert.equal(rows.bookings[0].captured_amount, 63);
+  assert.equal(rows.bookings[0].captured_amount, 3);
 });
 
 test('partial refund on a hold captures only the part that goes ahead', async () => {
@@ -125,7 +126,7 @@ test('the capture sweep takes money only for finished, held card bookings', asyn
   rows.bookings = [heldBooking(), heldBooking({ id: 'bk2', flitt_order_id: 'lk-y', status: 'booked' })];
   const out = await captureDueCardBookings();
   assert.equal(out.captured, 1);
-  assert.deepEqual(calls, [['capture', 'lk-x', 63]]);
+  assert.deepEqual(calls, [['capture', 'lk-x', 3]]);
 });
 
 test('an approved callback creates the booking once, even if repeated', async () => {
@@ -168,4 +169,18 @@ test('payments above the single-payment limit get a clear message', async () => 
   assert.equal(out.status, 400);
   assert.equal(out.error.code, 'payment_limit');
   assert.equal(await checkLimits(100, { flitt_max_single_payment_gel: 1500, flitt_daily_total_gel: 0 }), null);
+});
+
+test('a partial dispute refund splits only the booking fee', () => {
+  const { partialRefundSplit } = require('../src/services/bookingRules');
+  const split = partialRefundSplit(heldBooking(), 1, 5);
+  assert.deepEqual(split, { refund_amount: 1, captured_amount: 2, captured_service_price: 0, captured_service_fee: 2 });
+  assert.throws(() => partialRefundSplit(heldBooking(), 3, 5), { code: 'bad_refund_amount' });
+});
+
+test('card bookings hold only the fee: chargedAmount and cardAmount', () => {
+  const { chargedAmount, cardAmount } = require('../src/services/pricing');
+  assert.equal(chargedAmount(heldBooking()), 3);
+  assert.equal(cardAmount({ service_fee: 3, bank_fee: 0.09 }), 3.09);
+  assert.equal(chargedAmount({ payment_method: 'direct', total_amount: 63 }), 63);
 });

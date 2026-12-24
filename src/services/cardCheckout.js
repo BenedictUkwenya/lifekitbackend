@@ -12,7 +12,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { getSettings } = require('../config/settings');
 const flitt = require('./flitt');
 const { announceBookingRequest } = require('./bookingAnnounce');
-const { roundTetri } = require('./pricing');
+const { roundTetri, cardAmount } = require('./pricing');
 const { cardFacts } = require('./bookingMoney');
 
 const CHECKOUT_LIFETIME_SECONDS = 60 * 60; // the hosted page stays open an hour
@@ -37,9 +37,9 @@ async function checkLimits(amount, settings) {
   }
   const daily = Number(settings.flitt_daily_total_gel);
   if (daily > 0) {
-    const { data } = await supabaseAdmin.from('bookings').select('total_amount')
+    const { data } = await supabaseAdmin.from('bookings').select('service_fee, bank_fee')
       .eq('payment_method', 'card').gte('paid_at', tbilisiDayStartIso());
-    const today = (data || []).reduce((s, b) => s + Number(b.total_amount || 0), 0);
+    const today = (data || []).reduce((s, b) => s + cardAmount(b), 0);
     if (today + amount > daily) {
       return {
         status: 400,
@@ -56,7 +56,8 @@ async function checkLimits(amount, settings) {
  */
 async function startCardCheckout({ row, clientId, serviceTitle, lang }) {
   const settings = await getSettings();
-  const amount = roundTetri(row.total_amount);
+  // Only LifeKit's booking fee goes through the card; the provider is paid directly.
+  const amount = roundTetri(cardAmount(row));
   const limited = await checkLimits(amount, settings);
   if (limited) return limited;
 
@@ -76,7 +77,7 @@ async function startCardCheckout({ row, clientId, serviceTitle, lang }) {
     const order = await flitt.createCheckout({
       orderId,
       amountGel: amount,
-      description: `LifeKit: ${serviceTitle || 'booking'}`,
+      description: `LifeKit booking fee: ${serviceTitle || 'booking'}`,
       email: client?.email,
       lang: langOf(lang),
       lifetimeSeconds: CHECKOUT_LIFETIME_SECONDS,
@@ -87,6 +88,17 @@ async function startCardCheckout({ row, clientId, serviceTitle, lang }) {
   } catch (err) {
     console.error('[flitt] create checkout failed:', err.code, err.message);
     await supabaseAdmin.from('card_checkouts').update({ status: 'failed', error: err.message.slice(0, 500) }).eq('id', id);
+    // Flitt 1027: holds aren't switched on for our merchant yet. Say so
+    // plainly (testers need to see it) instead of a generic failure.
+    if (err.code === 'flitt_1027') {
+      return {
+        status: 503,
+        error: {
+          error: 'Card payments are not switched on yet: the payment provider (Flitt) has not enabled card holds (pre-authorisation, error 1027) for LifeKit. Please try again later.',
+          code: 'preauth_not_enabled',
+        },
+      };
+    }
     return { status: 503, error: { error: 'Card payment is not available right now. Please try again.', code: 'payment_provider_unavailable' } };
   }
 }

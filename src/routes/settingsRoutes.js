@@ -25,7 +25,10 @@ router.get('/', async (req, res) => {
     // Edge-cached briefly; admin changes reach everyone within about a minute.
     res.set('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=120');
     // card_payments tells the app whether checkout takes the card (Flitt).
-    res.json({ settings: { ...settings, card_payments: CARD_PAYMENTS } });
+    // fee_checkout: card checkout for the booking fee only (Dec 2026), read by
+    // new builds. card_payments stays false so older builds, whose checkout
+    // charged the full price by card, keep showing direct payment.
+    res.json({ settings: { ...settings, card_payments: false, fee_checkout: CARD_PAYMENTS } });
   } catch (e) {
     console.error('Settings read error:', e.message);
     res.status(500).json({ error: 'Could not load settings.' });

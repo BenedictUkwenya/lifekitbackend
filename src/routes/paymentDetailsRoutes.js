@@ -132,7 +132,8 @@ router.get('/booking/:bookingId', authenticateToken, async (req, res) => {
     const { data: row } = await supabaseAdmin
       .from('payment_details').select('*').eq('user_id', b.provider_id).maybeSingle();
 
-    const reveal = b.payment_method === 'direct' && Number(b.total_price) > 0 &&
+    // Card bookings hold only LifeKit's fee: the service is still paid directly.
+    const reveal = ['direct', 'card'].includes(b.payment_method) && Number(b.total_price) > 0 &&
       [BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED].includes(normalizeBookingStatus(b.status)) && !b.provider_confirmed_paid_at;
 
     res.json({
