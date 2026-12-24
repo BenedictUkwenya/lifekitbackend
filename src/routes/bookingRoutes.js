@@ -253,6 +253,15 @@ router.post('/', authenticateToken, async (req, res) => {
     const quote = await priceBooking(price, { inApp: (cardCapable || IN_APP_PAYMENTS) && Number(price) > 0 });
     chargeAmount = quote.total_amount;
     const payByCard = cardCapable && quote.card_amount > 0;
+
+    // Every paid booking goes through Flitt (the booking fee) while card
+    // payments are on. Older builds can't do the fee checkout: ask them to update.
+    if (CARD_PAYMENTS && !cardCapable && quote.service_fee > 0) {
+      return res.status(426).json({
+        error: 'Please update the LifeKit app to book. Bookings now include a small booking fee paid by card.',
+        code: 'update_required',
+      });
+    }
     const payInApp = !payByCard && IN_APP_PAYMENTS && quote.total_amount > 0;
 
     // How the customer pays the provider (Dec 2026 brief): cash or bank
