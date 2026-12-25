@@ -22,6 +22,7 @@ const chatRoutes = require('./src/routes/chatRoutes');
 const upgradeRoutes = require('./src/routes/upgradeRoutes');
 
 const reviewRoutes = require('./src/routes/reviewRoutes');
+const favouriteRoutes = require('./src/routes/favouriteRoutes');
 const aiRoutes = require('./src/routes/aiRoutes');
 const kycRoutes = require('./src/routes/kycRoutes');
 const accountRoutes = require('./src/routes/accountRoutes');
@@ -106,6 +107,7 @@ app.use('/store', require('./src/routes/storeRoutes'));
 app.use('/chats', chatRoutes); 
 app.use('/enquiries', require('./src/routes/enquiryRoutes')); // "Ask a question" before booking (contact details hidden)
 app.use('/reviews', reviewRoutes);
+app.use('/favourites', favouriteRoutes); // saved providers (brief step 7)
 app.use('/upgrades', upgradeRoutes);
 app.use('/ai', aiLimiter, aiRoutes);
 app.use('/swap-requests', swapRoutes);

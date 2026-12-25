@@ -167,6 +167,10 @@
       "messageClient": "The provider didn't answer your request for \"{{service}}\" in time. Nothing was charged — try another time or provider.",
       "titleProvider": "Request expired",
       "messageProvider": "A request for \"{{service}}\" expired because it wasn't answered before its time."
+    },
+    "afterService": {
+      "title": "⭐ How was it?",
+      "message": "How was \"{{service}}\"? Leave a review to help others, or book it again in a tap."
     }
   },
   "errors": {

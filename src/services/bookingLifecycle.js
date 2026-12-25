@@ -7,6 +7,8 @@
 //     for request_reminder_hours.
 //   - A request nobody answered before its time is closed: the customer is
 //     told (and anything held is released) instead of it hanging forever.
+//   - After a completed booking the customer gets one "leave a review or
+//     book again" nudge, unless they already reviewed it.
 // Each nudge is sent once: we look for an earlier notification of the same
 // type for the same booking and person before sending.
 
@@ -165,4 +167,35 @@ async function expireStaleRequests({ now = new Date() } = {}) {
   return { closed };
 }
 
-module.exports = { remindUpcomingSessions, remindPendingRequests, expireStaleRequests, timeLabel };
+/** Completed in the last `days` days, not reviewed by the customer: one nudge each. */
+async function nudgeAfterService({ now = new Date(), days = 3 } = {}) {
+  const since = new Date(now.getTime() - days * 24 * HOUR).toISOString();
+  const { data: rows, error } = await supabaseAdmin.from('bookings')
+    .select('id, client_id, services(title)')
+    .eq('status', BOOKING_STATUS.COMPLETED)
+    .gte('completed_at', since)
+    .limit(500);
+  if (error) return { error: error.message };
+  if (!rows?.length) return { sent: 0 };
+  const ids = rows.map((b) => b.id);
+  const sent = await alreadySent('booking_review_nudge', ids);
+  const { data: reviewed } = await supabaseAdmin.from('reviews').select('booking_id, reviewer_id').in('booking_id', ids);
+  const done = new Set((reviewed || []).map((r) => `${r.reviewer_id}:${r.booking_id}`));
+  const langs = await languages(rows.map((b) => b.client_id));
+  let count = 0;
+  for (const b of rows) {
+    const key = `${b.client_id}:${b.id}`;
+    if (!b.client_id || sent.has(key) || done.has(key)) continue;
+    const lang = langs[b.client_id] || 'en';
+    await notifyUser({
+      userId: b.client_id,
+      title: t('notifications.afterService.title', lang),
+      message: t('notifications.afterService.message', lang, { service: b.services?.title || 'your booking' }),
+      type: 'booking_review_nudge',
+      referenceId: b.id,
+    }).then(() => { count++; }).catch((e) => console.warn('after-service nudge not sent:', e.message));
+  }
+  return { sent: count };
+}
+
+module.exports = { remindUpcomingSessions, remindPendingRequests, expireStaleRequests, nudgeAfterService, timeLabel };

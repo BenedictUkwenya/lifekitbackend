@@ -24,7 +24,7 @@ const chatRoutes = require('./chatRoutes');
 const { captureDueCardBookings } = require('../services/paymentGateway');
 const { syncStaleCheckouts } = require('../services/cardCheckout');
 const { runSwapCron } = require('../services/swapLifecycle');
-const { remindUpcomingSessions, remindPendingRequests, expireStaleRequests } = require('../services/bookingLifecycle');
+const { remindUpcomingSessions, remindPendingRequests, expireStaleRequests, nudgeAfterService } = require('../services/bookingLifecycle');
 const {
   buildDailyPayouts, runCertificateChecks, submitBatchToBank, checkBankPayouts,
 } = require('../services/payouts');
@@ -469,6 +469,7 @@ router.get('/check-swaps', async (req, res) => {
     sessionReminders: await step(() => remindUpcomingSessions({ now, hours: settings.session_reminder_hours })),
     requestReminders: await step(() => remindPendingRequests({ now, hours: settings.request_reminder_hours })),
     expiredRequests: await step(() => expireStaleRequests({ now })),
+    afterService: await step(() => nudgeAfterService({ now })),
   };
   console.log('[CRON] check-swaps completed:', JSON.stringify(results));
   return res.json({ ok: true, ...results });

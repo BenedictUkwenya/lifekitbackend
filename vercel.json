@@ -38,20 +38,12 @@
       "schedule": "0 11 * * *"
     },
     {
-      "path": "/cron/payouts",
-      "schedule": "0 6 * * 1-5"
-    },
-    {
       "path": "/cron/certificates",
       "schedule": "0 7 * * *"
     },
     {
       "path": "/cron/check-swaps",
       "schedule": "0 5 * * *"
-    },
-    {
-      "path": "/cron/payout-status",
-      "schedule": "0 13 * * *"
     }
   ]
 }
