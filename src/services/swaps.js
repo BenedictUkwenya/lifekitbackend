@@ -94,10 +94,10 @@ function turnOf(swap) {
   return swap.turn_user_id || swap.target_user_id;
 }
 
-function assertCanRespond(swap, userId) {
+function assertCanRespond(swap, userId, now = new Date()) {
   if (!roleOf(swap, userId)) throw new SwapError('Swap not found.', 'not_found', 404);
   if (swap.status !== 'pending') throw new SwapError(`This swap is already ${swap.status}.`, 'not_pending', 409);
-  if (isExpired(swap)) throw new SwapError('This offer has expired.', 'expired', 409);
+  if (isExpired(swap, now)) throw new SwapError('This offer has expired.', 'expired', 409);
   if (turnOf(swap) !== userId) throw new SwapError('Waiting for the other person to answer.', 'not_your_turn', 409);
 }
 

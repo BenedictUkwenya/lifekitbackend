@@ -507,7 +507,7 @@ router.get('/counts', authenticateToken, async (req, res) => {
               .maybeSingle();
             if (!released) continue;
             // Card bookings: take the held money now (the daily cron retries failures).
-            captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
+            await captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
 
             // 2. Transfer funds to provider's wallet — only when the client's
             // money was held in the app (direct bookings were paid outside).

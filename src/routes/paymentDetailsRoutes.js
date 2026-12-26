@@ -134,7 +134,7 @@ router.get('/booking/:bookingId', authenticateToken, async (req, res) => {
 
     // Card bookings hold only LifeKit's fee: the service is still paid directly.
     const reveal = ['direct', 'card'].includes(b.payment_method) && Number(b.total_price) > 0 &&
-      [BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED].includes(normalizeBookingStatus(b.status)) && !b.provider_confirmed_paid_at;
+      [BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION, BOOKING_STATUS.COMPLETED].includes(normalizeBookingStatus(b.status)) && !b.provider_confirmed_paid_at;
 
     res.json({
       methods: methodsOf(row),

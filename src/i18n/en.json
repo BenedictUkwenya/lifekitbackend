@@ -171,6 +171,35 @@
     "afterService": {
       "title": "⭐ How was it?",
       "message": "How was \"{{service}}\"? Leave a review to help others, or book it again in a tap."
+    },
+    "bookingEdited": {
+      "title": "Booking updated ✏️",
+      "message": "The client changed the details of \"{{service}}\". Please review before accepting."
+    },
+    "bookingCancelledByClient": {
+      "title": "Booking cancelled",
+      "message": "The client cancelled their booking for \"{{service}}\"."
+    },
+    "bookingCancelledLateByClient": {
+      "title": "Booking cancelled",
+      "message": "The client cancelled \"{{service}}\" less than {{hours}} hours before the start."
+    },
+    "disputeReplyProvider": {
+      "title": "The provider replied",
+      "message": "The provider added their side to the report. Our team will decide soon."
+    },
+    "disputeReplyClient": {
+      "title": "The customer replied",
+      "message": "The customer added their side to the report. Our team will decide soon."
+    },
+    "disputeDecided": {
+      "title": "Dispute decided",
+      "clientRefund": "We decided in your favour. Your booking fee is returned in full: {{amount}}.",
+      "clientUpheld": "We reviewed both sides. The booking stands, so the booking fee is not returned.",
+      "clientPartial": "We decided on a partial refund: {{amount}} of your booking fee comes back to you.",
+      "providerRefund": "We reviewed both sides and decided in the customer's favour. Their booking fee was returned.",
+      "providerUpheld": "We reviewed both sides and decided in your favour. The booking stands.",
+      "providerPartial": "We reviewed both sides and returned part of the customer's booking fee ({{amount}})."
     }
   },
   "errors": {

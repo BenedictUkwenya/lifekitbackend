@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../src/config/supabase');
 const flitt = require('../src/services/flitt');
-const { settle, captureDueCardBookings } = require('../src/services/paymentGateway');
+const { settle, captureDueCardBookings, releaseDueCardBookings } = require('../src/services/paymentGateway');
 const { PAYMENT_ACTION } = require('../src/services/bookingRules');
 const { applyFlittOrder, checkLimits } = require('../src/services/cardCheckout');
 
@@ -183,4 +183,17 @@ test('card bookings hold only the fee: chargedAmount and cardAmount', () => {
   assert.equal(chargedAmount(heldBooking()), 3);
   assert.equal(cardAmount({ service_fee: 3, bank_fee: 0.09 }), 3.09);
   assert.equal(chargedAmount({ payment_method: 'direct', total_amount: 63 }), 63);
+});
+
+test('the release sweep drops holds left on cancelled bookings, and nothing else', async () => {
+  reset();
+  rows.bookings = [
+    heldBooking({ status: 'cancelled' }),
+    heldBooking({ id: 'bk2', flitt_order_id: 'lk-y', status: 'booked' }),
+    heldBooking({ id: 'bk3', flitt_order_id: 'lk-z', status: 'late_cancelled' }),
+  ];
+  const out = await releaseDueCardBookings();
+  assert.equal(out.released, 1);
+  assert.deepEqual(calls, [['reverse', 'lk-x', 3]]);
+  assert.equal(rows.bookings[0].payment_status, 'released');
 });

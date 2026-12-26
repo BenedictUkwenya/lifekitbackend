@@ -21,7 +21,7 @@ const { notifyUser, notifyAdmins } = require('../services/notificationService');
 const { getSettings } = require('../config/settings');
 const { BOOKING_STATUS } = require('../config/bookingStatus');
 const chatRoutes = require('./chatRoutes');
-const { captureDueCardBookings } = require('../services/paymentGateway');
+const { captureDueCardBookings, releaseDueCardBookings } = require('../services/paymentGateway');
 const { syncStaleCheckouts } = require('../services/cardCheckout');
 const { runSwapCron } = require('../services/swapLifecycle');
 const { remindUpcomingSessions, remindPendingRequests, expireStaleRequests, nudgeAfterService } = require('../services/bookingLifecycle');
@@ -328,18 +328,18 @@ router.get('/check-bookings', async (req, res) => {
       .lte('scheduled_time', now.toISOString())
       .limit(500);
     if (error) throw error;
-    if (!bookings || bookings.length === 0) return res.json({ ok: true, ...results });
+    // No early return: the card sweeps below must run even on a quiet day.
 
     // One reminder per booking, however often the cron runs.
     const { data: sentReminders } = await supabaseAdmin
       .from('notifications')
       .select('reference_id')
       .eq('type', 'booking_confirm_reminder')
-      .in('reference_id', bookings.map((b) => b.id));
+      .in('reference_id', (bookings || []).map((b) => b.id));
     const reminded = new Set((sentReminders || []).map((n) => n.reference_id));
 
     // Everyone's language, fetched once.
-    const userIds = [...new Set(bookings.flatMap((b) => [b.client_id, b.provider_id]))];
+    const userIds = [...new Set((bookings || []).flatMap((b) => [b.client_id, b.provider_id]))];
     const { data: profiles } = await supabaseAdmin
       .from('profiles').select('id, language').in('id', userIds);
     const langMap = {};
@@ -348,7 +348,7 @@ router.get('/check-bookings', async (req, res) => {
     const reminderDue = new Date(now.getTime() - confirmation_reminder_hours * 60 * 60 * 1000);
     const completeDue = new Date(now.getTime() - auto_complete_hours * 60 * 60 * 1000);
 
-    for (const booking of bookings) {
+    for (const booking of bookings || []) {
       try {
         const scheduledAt = new Date(booking.scheduled_time);
         if (Number.isNaN(scheduledAt.getTime())) continue;
@@ -392,7 +392,7 @@ router.get('/check-bookings', async (req, res) => {
           results.completed++;
           await chatRoutes.insertSystemStatusMessage(booking.id, BOOKING_STATUS.COMPLETED);
           // Card bookings: take the held money now (the daily cron retries failures).
-          captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
+          await captureDueCardBookings({ bookingId: booking.id }).catch((e) => console.error('[flitt] capture', booking.id, e.message));
           await notifyUser({
             userId: booking.client_id,
             title: t('notifications.bookingCompleted.titleClient', clientLang),
@@ -426,6 +426,7 @@ router.get('/check-bookings', async (req, res) => {
     // Card payments: take money for finished bookings still only held, and
     // settle checkouts whose Flitt callback never arrived.
     results.cardCaptures = await captureDueCardBookings().catch((e) => ({ error: e.message }));
+    results.cardReleases = await releaseDueCardBookings().catch((e) => ({ error: e.message }));
     results.cardCheckouts = await syncStaleCheckouts(now).catch((e) => ({ error: e.message }));
 
     // Card holds about to run out (day 27 of 30): tell the admins.

@@ -201,4 +201,26 @@ async function captureDueCardBookings({ bookingId } = {}) {
   return { checked: (data || []).length, captured, failed };
 }
 
-module.exports = { settle, amountsFor, captureDueCardBookings, PaymentNotAvailableError };
+/**
+ * Safety net for the other direction: cancelled bookings whose hold is still
+ * on the card because Flitt failed at the time. Run by the daily cron.
+ */
+async function releaseDueCardBookings() {
+  const { data } = await supabaseAdmin.from('bookings').select(`${CARD_COLUMNS}, status`)
+    .eq('payment_method', 'card').eq('payment_status', 'held')
+    .in('status', ['cancelled', 'refunded']).limit(200);
+  let released = 0;
+  let failed = 0;
+  for (const b of data || []) {
+    try {
+      const r = await settleCard(b, PAYMENT_ACTION.RELEASE, amountsFor(b, PAYMENT_ACTION.RELEASE), 'Cancelled booking');
+      if (r.moved) released++;
+    } catch (e) {
+      failed++;
+      console.error('[flitt] release failed', b.id, e.message);
+    }
+  }
+  return { checked: (data || []).length, released, failed };
+}
+
+module.exports = { settle, amountsFor, captureDueCardBookings, releaseDueCardBookings, PaymentNotAvailableError };

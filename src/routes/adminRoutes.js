@@ -18,6 +18,8 @@ const { BOOKING_STATUS } = require('../config/bookingStatus');
 const { startOfMonth, startOfWeek, startOfYear, subMonths, format } = require('date-fns');
 const { translateText, translateFields } = require('../utils/autoTranslate');
 const { getAccountChecks } = require('../services/accountChecks');
+const { t, getUserLang } = require('../utils/translate');
+const { notifyUsers } = require('../services/notificationService');
 const { namesMatch, formatIban, certificateState, bulkTransferCsv } = require('../services/compliance');
 const {
   buildDailyPayouts, markBatchSent, releaseHeldPayouts, restoreCertificateListings, submitBatchToBank, checkBankPayouts, retryPayout,
@@ -971,21 +973,20 @@ router.post('/disputes/:bookingId/resolve', async (req, res) => {
       }
     }
 
-    const gel = (n) => `${Number(n || 0).toFixed(2)} GEL`;
-    const clientMsg = {
-      refund_client: 'We decided in your favour. You get the full amount back, service fee included.',
-      pay_provider: 'We reviewed both sides and decided the booking goes ahead. The provider is paid.',
-      partial_refund: `We decided on a partial refund: ${gel(money.refunded_amount)} comes back to you.`,
-    }[verdict];
-    const providerMsg = {
-      refund_client: 'We reviewed both sides and refunded the customer in full. There is no payout for this booking.',
-      pay_provider: 'We decided in your favour. You are paid as normal.',
-      partial_refund: `We decided on a partial refund. Your payout is based on ${gel(split?.captured_service_price)}.`,
-    }[verdict];
-    await supabaseAdmin.from('notifications').insert([
-      { user_id: booking.client_id, title: 'Dispute decided', message: clientMsg, type: 'dispute_resolved', reference_id: bookingId, is_read: false },
-      { user_id: booking.provider_id, title: 'Dispute decided', message: providerMsg, type: 'dispute_resolved', reference_id: bookingId, is_read: false },
-    ]);
+    // In each person's language, by push/email too. Card bookings only ever
+    // held the booking fee, so the wording never promises a payout.
+    const amount = `${Number(money.refunded_amount || 0).toFixed(2)} ₾`;
+    const { data: people } = await supabaseAdmin.from('profiles')
+      .select('id, language').in('id', [booking.client_id, booking.provider_id]);
+    const langOf = (uid) => getUserLang((people || []).find((p) => p.id === uid));
+    const verdictKey = { refund_client: 'Refund', pay_provider: 'Upheld', partial_refund: 'Partial' }[verdict];
+    await notifyUsers([['client', booking.client_id], ['provider', booking.provider_id]].map(([side, uid]) => ({
+      userId: uid,
+      title: t('notifications.disputeDecided.title', langOf(uid)),
+      message: t(`notifications.disputeDecided.${side}${verdictKey}`, langOf(uid), { amount }),
+      type: 'dispute_resolved',
+      referenceId: bookingId,
+    })));
 
     res.json({ message: `Dispute resolved: ${verdict}`, booking_id: bookingId, status: newStatus, ...money, split });
   } catch (error) {

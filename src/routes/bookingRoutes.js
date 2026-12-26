@@ -38,6 +38,16 @@ function sendRuleError(res, err) {
   return null;
 }
 
+/** What a late cancel really costs through LifeKit; direct bookings cost nothing here. */
+const lateCharge = (booking) => (booking.payment_method === 'direct' ? 0 : chargedAmount(booking));
+
+/** { title, message } of notifications.<key> in that person's language. */
+async function noticeFor(userId, key, vars = {}) {
+  const { data } = await supabaseAdmin.from('profiles').select('language').eq('id', userId).maybeSingle();
+  const lang = getUserLang(data);
+  return { title: t(`notifications.${key}.title`, lang, vars), message: t(`notifications.${key}.message`, lang, vars) };
+}
+
 const isBookingOverdue = (booking, now = new Date()) => {
   const normalizedStatus = normalizeBookingStatus(booking?.status);
   if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
@@ -569,8 +579,10 @@ router.post('/:id/dispute/response', authenticateToken, async (req, res) => {
     const repliedAsProvider = booking.provider_id === userId;
     await notifyUser({
       userId: repliedAsProvider ? booking.client_id : booking.provider_id,
-      title: repliedAsProvider ? 'The provider replied' : 'The customer replied',
-      message: `The ${repliedAsProvider ? 'provider' : 'customer'} added their side to the report. Our team will decide soon.`,
+      ...(await noticeFor(
+        repliedAsProvider ? booking.client_id : booking.provider_id,
+        repliedAsProvider ? 'disputeReplyProvider' : 'disputeReplyClient',
+      )),
       type: 'booking_dispute',
       referenceId: id,
     });
@@ -642,7 +654,8 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
       return res.status(409).json({ error: 'This booking was just updated. Please refresh.' });
     }
 
-    await chatRoutes.insertSystemStatusMessage(id, status);
+    // A cancel is announced only after its money has been released (below).
+    if (status === BOOKING_STATUS.BOOKED) await chatRoutes.insertSystemStatusMessage(id, status);
 
     const { data: clientProfile } = await supabaseAdmin
       .from('profiles')
@@ -655,8 +668,18 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
         // Provider cancels or declines: full release, service fee included.
         await supabaseAdmin.from('bookings')
           .update({ cancelled_at: new Date().toISOString(), cancelled_by: 'provider' }).eq('id', id);
-        const money = await settle(booking, PAYMENT_ACTION.RELEASE, { note: `Refund for Booking #${booking.id}` });
+        let money;
+        try {
+          money = await settle(booking, PAYMENT_ACTION.RELEASE, { note: `Refund for Booking #${booking.id}` });
+        } catch (err) {
+          // Nothing was released: put the booking back so it can be retried.
+          await supabaseAdmin.from('bookings')
+            .update({ status: booking.status, cancelled_at: null, cancelled_by: null }).eq('id', id);
+          if (sendRuleError(res, err)) return;
+          throw err;
+        }
         const refunded = money.moved;
+        await chatRoutes.insertSystemStatusMessage(id, status);
 
         // Declining a request and cancelling an accepted booking read differently.
         let key = 'notifications.bookingUpdateDeclined';
@@ -710,6 +733,14 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
     if (Number.isNaN(when.getTime()) || when < new Date(Date.now() - 5 * 60 * 1000)) {
       return res.status(400).json({ error: 'Please choose a time in the future.' });
     }
+    // Same horizon as a new booking: a card hold only lasts 30 days.
+    const { booking_horizon_days } = await getSettings();
+    if (!isWithinBookingHorizon(when, new Date(), booking_horizon_days)) {
+      return res.status(400).json({
+        error: `Bookings can be made up to ${booking_horizon_days} days ahead. Please choose an earlier date.`,
+        code: 'outside_booking_horizon',
+      });
+    }
     update.scheduled_time = when.toISOString();
   }
   if (location_details !== undefined) update.location_details = String(location_details).trim().slice(0, 300) || 'Address via Chat';
@@ -735,8 +766,7 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
 
     await notifyUser({
       userId: booking.provider_id,
-      title: 'Booking updated ✏️',
-      message: `The client changed the details of "${booking.services?.title || 'a booking'}". Please review before accepting.`,
+      ...(await noticeFor(booking.provider_id, 'bookingEdited', { service: booking.services?.title || 'a booking' })),
       type: 'booking_update',
       referenceId: id,
     });
@@ -770,7 +800,7 @@ router.get('/:id/cancellation', authenticateToken, async (req, res) => {
         allowed: true,
         status: o.status,
         late: o.late,
-        charged_amount: o.action === PAYMENT_ACTION.CAPTURE ? chargedAmount(booking) : 0,
+        charged_amount: o.action === PAYMENT_ACTION.CAPTURE ? lateCharge(booking) : 0,
         free_cancellation_hours: settings.free_cancellation_hours,
         hours_before: Number.isFinite(o.hoursBefore) ? Math.round(o.hoursBefore * 10) / 10 : null,
       });
@@ -813,9 +843,9 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
     }
     if (outcome.late && req.body?.accept_late !== true) {
       return res.status(409).json({
-        error: `This booking starts in less than ${settings.free_cancellation_hours} hours, so cancelling now means paying in full.`,
+        error: `This booking starts in less than ${settings.free_cancellation_hours} hours, so the booking fee won't be returned.`,
         code: 'late_cancellation',
-        charged_amount: chargedAmount(booking),
+        charged_amount: lateCharge(booking),
       });
     }
 
@@ -842,16 +872,15 @@ router.put('/:id/cancel', authenticateToken, async (req, res) => {
     await chatRoutes.insertSystemStatusMessage(id, outcome.status);
     await notifyUser({
       userId: booking.provider_id,
-      title: 'Booking cancelled',
-      message: outcome.late
-        ? `The client cancelled "${booking.services?.title || 'a service'}" less than ${settings.free_cancellation_hours} hours before. You are paid as normal.`
-        : `The client cancelled their booking for "${booking.services?.title || 'a service'}".`,
+      ...(await noticeFor(booking.provider_id, outcome.late ? 'bookingCancelledLateByClient' : 'bookingCancelledByClient', {
+        service: booking.services?.title || 'a service', hours: settings.free_cancellation_hours,
+      })),
       type: 'booking_update',
       referenceId: id,
     });
 
     res.json({
-      message: outcome.late ? 'Booking cancelled. The full amount is charged.' : 'Booking cancelled. You pay nothing.',
+      message: outcome.late ? 'Booking cancelled. The booking fee is not returned.' : 'Booking cancelled. You pay nothing.',
       status: outcome.status,
       late: outcome.late,
       refunded: money.moved ? money.refunded_amount : 0,
@@ -882,7 +911,8 @@ router.put('/:id/paid', authenticateToken, async (req, res) => {
     if (!['direct', 'card'].includes(booking.payment_method) || !(Number(booking.total_price) > 0)) {
       return res.status(409).json({ error: 'This booking has no direct payment to record.' });
     }
-    if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.COMPLETED, BOOKING_STATUS.DISPUTED].includes(normalizeBookingStatus(booking.status))) {
+    // awaiting_confirmation = the service just happened: exactly when people pay.
+    if (![BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION, BOOKING_STATUS.COMPLETED, BOOKING_STATUS.DISPUTED].includes(normalizeBookingStatus(booking.status))) {
       return res.status(409).json({ error: 'The provider has to accept this booking first.' });
     }
 
@@ -987,8 +1017,9 @@ router.put('/:id/complete', authenticateToken, async (req, res) => {
           return res.json({ message: 'Booking already completed.', status: BOOKING_STATUS.COMPLETED });
         }
         await chatRoutes.insertSystemStatusMessage(id, BOOKING_STATUS.COMPLETED);
-        // Card bookings: take the held money now (the daily cron retries failures).
-        captureDueCardBookings({ bookingId: id }).catch((e) => console.error('[flitt] capture', id, e.message));
+        // Card bookings: take the held fee now (the daily cron retries failures).
+        // Awaited: Vercel freezes work still running after the response.
+        await captureDueCardBookings({ bookingId: id }).catch((e) => console.error('[flitt] capture', id, e.message));
 
         // Pay the provider only when the client's money was held in the app;
         // direct bookings were paid to the provider outside LifeKit.
@@ -1120,30 +1151,6 @@ router.get('/provider', authenticateToken, async (req, res) => {
 
 router.get('/availability/:providerId', async (req, res) => {
   res.json({ message: "Availability endpoint placeholder" }); 
-});
-
-router.get('/bookings/all', async (req, res) => {
-  try {
-    const { data, error } = await supabaseAdmin
-      .from('bookings')
-      .select(`
-        *,
-        profiles!client_id(full_name, id, profile_picture_url),
-        services(
-            title, 
-            price, 
-            currency,
-            service_categories(name), 
-            profiles:provider_id(full_name, profile_picture_url)
-        )
-      `)
-      .order('created_at', { ascending: false });
-
-    if (error) throw error;
-    res.json(data);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
 });
 
 // GET /bookings/provider-schedule/:providerId

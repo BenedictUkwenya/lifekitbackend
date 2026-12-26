@@ -33,13 +33,13 @@ test('diffTerms only reports real changes (same instant in another format is no 
 });
 
 test('only the person whose turn it is can respond', () => {
-  assert.doesNotThrow(() => s.assertCanRespond(base, 'B'));
-  assert.throws(() => s.assertCanRespond(base, 'A'), { code: 'not_your_turn' });
-  assert.throws(() => s.assertCanRespond(base, 'C'), { code: 'not_found' });
-  assert.throws(() => s.assertCanRespond({ ...base, status: 'accepted' }, 'B'), { code: 'not_pending' });
-  assert.throws(() => s.assertCanRespond({ ...base, expires_at: '2020-01-01T00:00:00Z' }, 'B'), { code: 'expired' });
+  assert.doesNotThrow(() => s.assertCanRespond(base, 'B', NOW));
+  assert.throws(() => s.assertCanRespond(base, 'A', NOW), { code: 'not_your_turn' });
+  assert.throws(() => s.assertCanRespond(base, 'C', NOW), { code: 'not_found' });
+  assert.throws(() => s.assertCanRespond({ ...base, status: 'accepted' }, 'B', NOW), { code: 'not_pending' });
+  assert.throws(() => s.assertCanRespond({ ...base, expires_at: '2020-01-01T00:00:00Z' }, 'B', NOW), { code: 'expired' });
   // After a counter the turn flips.
-  assert.doesNotThrow(() => s.assertCanRespond({ ...base, turn_user_id: 'A' }, 'A'));
+  assert.doesNotThrow(() => s.assertCanRespond({ ...base, turn_user_id: 'A' }, 'A', NOW));
   // Old rows with no turn wait on the target.
   assert.equal(s.turnOf({ ...base, turn_user_id: null }), 'B');
 });

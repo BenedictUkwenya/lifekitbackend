@@ -6,6 +6,7 @@
 // reviews, booking chat messages and user reports (legal, tax and safety records
 // that other users rely on). They stay linked to the anonymised profile.
 const { supabaseAdmin } = require('../config/supabase');
+const { CLOSED_BOOKING_STATUSES: CLOSED_STATUSES } = require('../config/bookingStatus');
 
 const BUCKET_NAME = 'lifekit_images';
 
@@ -13,12 +14,18 @@ const BUCKET_NAME = 'lifekit_images';
 // that live on under a new creator.
 const PERSONAL_IMAGE_FOLDERS = ['profiles', 'avatars', 'posts', 'services'];
 
-const CLOSED_BOOKING_STATUSES = '("completed","cancelled","rejected","declined")';
+// Every finished status (late_cancelled, refunded... too), plus two old names.
+const CLOSED_BOOKING_STATUSES = `(${[...CLOSED_STATUSES, 'rejected', 'declined'].map((s) => `"${s}"`).join(',')})`;
 
 const PERSONAL_ROWS = [
   ['notifications', 'user_id'],
   ['payment_details', 'user_id'], // bank details (IBAN) — personal data
   ['user_fcm_tokens', 'user_id'],
+  ['device_tokens', 'user_id'], // no pushes to a closed account
+  ['favourite_providers', 'user_id'],
+  ['favourite_providers', 'provider_id'],
+  ['swap_wants', 'user_id'],
+  ['group_join_requests', 'user_id'],
   ['user_recent_searches', 'user_id'],
   ['saved_posts', 'user_id'],
   ['group_members', 'user_id'],
@@ -197,6 +204,9 @@ async function deleteAccount(userId) {
         profile_picture_url: null,
         username: null,
         phone_number: null,
+        verified_phone: null, // else the number stays taken on a new account
+        phone_verified_at: null,
+        nationality: null,
         bio: null,
         job_title: null,
         country: null,

@@ -76,3 +76,8 @@ test('waitlist rejects an invalid email', async () => {
   const res = await post('/waitlist', { email: 'not-an-email' });
   assert.equal(res.status, 400);
 });
+
+test('there is no public list of all bookings', async () => {
+  const res = await fetch(`${base}/bookings/bookings/all`);
+  assert.equal(res.status, 404);
+});

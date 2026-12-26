@@ -122,3 +122,25 @@ test('groups: other members inherit the group, empty groups are deleted', async 
   await deleteAccount(USER);
   assert.ok(calls.some(([op, table]) => op === 'delete' && table === 'groups'));
 });
+
+test('blocker: every finished status counts as closed (a late cancel must not lock the account)', async () => {
+  const { CLOSED_BOOKING_STATUSES, OPEN_BOOKING_STATUSES } = require('../src/config/bookingStatus');
+  const seen = [];
+  const from = supabaseAdmin.from;
+  supabaseAdmin.from = (table) => {
+    const q = from(table);
+    q.not = (col, op, list) => { if (table === 'bookings') seen.push(list); return q; };
+    return q;
+  };
+  await getDeletionBlocker(USER);
+  assert.equal(seen.length, 1);
+  for (const st of CLOSED_BOOKING_STATUSES) assert.ok(seen[0].includes(`"${st}"`), st);
+  for (const st of OPEN_BOOKING_STATUSES) assert.ok(!seen[0].includes(`"${st}"`), st);
+});
+
+test('delete: the verified phone is freed and device tokens are removed', async () => {
+  await deleteAccount(USER);
+  const profile = calls.find(([op, table]) => op === 'update' && table === 'profiles');
+  assert.equal(profile[2].verified_phone, null);
+  assert.ok(calls.some(([op, table]) => op === 'delete' && table === 'device_tokens'));
+});
