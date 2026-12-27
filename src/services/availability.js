@@ -73,19 +73,24 @@ function clashes(wanted, existing) {
 
 /**
  * True when somebody else already holds this time with the provider. The same
- * customer's own bookings don't count: two services on one day is normal.
+ * customer's own bookings don't count (two services on one day is normal),
+ * except the very same service and time: that is a double tap.
  */
-async function isSlotTaken(db, { providerId, clientId, wanted, ignoreId = null }) {
+async function isSlotTaken(db, { providerId, clientId, serviceId = null, wanted, ignoreId = null }) {
   const at = new Date(wanted.scheduled_time).getTime();
   const { data, error } = await db
     .from('bookings')
-    .select('id, client_id, scheduled_time, pricing_type, duration_hours')
+    .select('id, client_id, service_id, scheduled_time, pricing_type, duration_hours')
     .eq('provider_id', providerId)
     .in('status', BLOCKING_STATUSES)
     .gte('scheduled_time', new Date(at - 2 * 24 * HOUR_MS).toISOString())
     .lte('scheduled_time', new Date(at + 2 * 24 * HOUR_MS).toISOString());
   if (error) throw error;
-  return (data || []).some((b) => b.id !== ignoreId && b.client_id !== clientId && clashes(wanted, b));
+  return (data || []).some((b) => {
+    if (b.id === ignoreId) return false;
+    if (b.client_id !== clientId) return clashes(wanted, b);
+    return !!serviceId && b.service_id === serviceId && new Date(b.scheduled_time).getTime() === at;
+  });
 }
 
 const SLOT_TAKEN = {

@@ -710,6 +710,8 @@ router.get('/groups', async (req, res) => {
     // Groups parked by a plan downgrade stay saved but leave discovery.
     const formattedGroups = data.filter(g => !g.hidden_reason).map(g => ({
       ...g,
+      // Anyone can load this list: private groups show only name and picture.
+      ...(g.is_private ? { description: null } : {}),
       members_count: g.members_count[0]?.count || 0,
       creator_tier: (g.creator?.subscription_tier || 'free').toLowerCase(),
     }));

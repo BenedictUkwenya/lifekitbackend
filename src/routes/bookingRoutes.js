@@ -255,7 +255,7 @@ router.post('/', authenticateToken, async (req, res) => {
 
     const duration = bookingDuration(service, price);
     if (await isSlotTaken(supabaseAdmin, {
-      providerId: service.provider_id, clientId, wanted: { scheduled_time, ...duration },
+      providerId: service.provider_id, clientId, serviceId: service_id, wanted: { scheduled_time, ...duration },
     })) return res.status(409).json(SLOT_TAKEN);
 
     // The customer pays the service price plus the platform fee. Both are

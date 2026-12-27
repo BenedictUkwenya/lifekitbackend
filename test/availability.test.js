@@ -47,4 +47,8 @@ test('own bookings and the booking being edited do not count', async () => {
   assert.equal(await ask('you', '2026-12-29T12:00:00Z'), true);
   assert.equal(await ask('me', '2026-12-30T10:30:00Z'), true);
   assert.equal(await ask('me', '2026-12-30T10:30:00Z', 'b2'), false);
+  rows[0].service_id = 's1';
+  const again = (iso) => isSlotTaken(db, { providerId: 'p', clientId: 'me', serviceId: 's1', wanted: fixed(iso) });
+  assert.equal(await again('2026-12-29T10:00:00.000Z'), true, 'a double tap');
+  assert.equal(await again('2026-12-29T12:00:00Z'), false);
 });

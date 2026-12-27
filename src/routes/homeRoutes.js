@@ -284,8 +284,9 @@ router.get('/categories/children/:parentId', async (req, res) => {
 // Searches: Service titles, Category names, and Standalone JSON options
 router.get('/search', async (req, res) => {
     const lang = getLang(req);
-    const { query } = req.query; 
-    if (!query || query.trim() === '') return res.status(400).json({ error: 'Query required.' });
+    // Characters that mean something in a database filter are dropped.
+    const query = String(req.query.query || '').replace(/[,()"\\%*]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!query) return res.status(400).json({ error: 'Query required.' });
 
     try {
         // 1. Find Category IDs that match the search (e.g., "Socket")
@@ -362,8 +363,9 @@ router.get('/search', async (req, res) => {
             .from('profiles')
             .select('id, full_name, profile_picture_url, nationality')
             .ilike('full_name', `%${query}%`)
+            .eq('is_service_provider', true)
+            .is('provider_suspended_at', null)
             .or('status.is.null,status.neq.deleted');
-            // .eq('is_service_provider', true); // Uncomment if you have this flag
 
         res.status(200).json({
             message: `Deep search results for "${query}"`,

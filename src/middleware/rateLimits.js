@@ -17,7 +17,12 @@ const hash = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').
 const globalLimiter = rateLimit({ ...base, windowMs: 60 * 1000, max: 300 });
 
 // Login / signup / reset: slows down password guessing.
-const authLimiter = rateLimit({ ...base, windowMs: 15 * 60 * 1000, max: 20 });
+// Renewing a session needs a valid secret token and happens silently, often
+// with many phones behind one mobile-network address, so it has its own limit.
+const isRefresh = (req) => req.path === '/refresh-token';
+const loginLimiter = rateLimit({ ...base, windowMs: 15 * 60 * 1000, max: 20, skip: isRefresh });
+const refreshLimiter = rateLimit({ ...base, windowMs: 15 * 60 * 1000, max: 300, skip: (req) => !isRefresh(req) });
+const authLimiter = [loginLimiter, refreshLimiter];
 
 // Endpoints that send an email: per IP + email address.
 const emailLimiter = rateLimit({
