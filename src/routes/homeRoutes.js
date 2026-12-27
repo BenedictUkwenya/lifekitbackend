@@ -97,7 +97,7 @@ router.get('/pulse', edgeCache(60, { byLanguage: true }), async (req, res) => {
 router.get('/offers', edgeCache(120, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
-    const { data: offers, error } = await supabase
+    const { data: offers, error } = await supabaseAdmin
       .from('offers')
       .select('*')
       .eq('is_active', true)
@@ -123,7 +123,7 @@ router.get('/popular-services', edgeCache(60, { byLanguage: true }), async (req,
   const lang = getLang(req);
   try {
     // 1. Fetch active services with provider subscription tier
-    let { data: services, error } = await supabase
+    let { data: services, error } = await supabaseAdmin
       .from('services')
       .select(
         '*, profiles(id, full_name, profile_picture_url, subscription_tier, nationality), service_categories(name, name_translations)',
@@ -170,16 +170,16 @@ router.get('/explore', edgeCache(60, { byLanguage: true }), async (req, res) => 
       categoriesResult,
       servicesResult,
     ] = await Promise.all([
-      supabase
+      supabaseAdmin
         .from('profiles')
         .select('id, full_name, profile_picture_url, subscription_tier, subscription_expiry, nationality')
         .in('subscription_tier', ['business', 'pro']),
-      supabase
+      supabaseAdmin
         .from('service_categories')
         .select('*')
         .is('parent_category_id', null)
         .order('name', { ascending: true }),
-      supabase
+      supabaseAdmin
         .from('services')
         .select(
           '*, profiles(id, full_name, profile_picture_url, subscription_tier, nationality), service_categories(name, name_translations)',
@@ -199,7 +199,7 @@ router.get('/explore', edgeCache(60, { byLanguage: true }), async (req, res) => 
       .map((p) => p.id);
     let liveIds = new Set();
     if (proIds.length) {
-      const { data: live } = await supabase
+      const { data: live } = await supabaseAdmin
         .from('services').select('provider_id').eq('status', 'active').in('provider_id', proIds);
       liveIds = new Set((live || []).map((r) => r.provider_id));
     }
@@ -237,7 +237,7 @@ router.get('/explore', edgeCache(60, { byLanguage: true }), async (req, res) => 
 router.get('/categories', edgeCache(300, { byLanguage: true }), async (req, res) => {
   const lang = getLang(req);
   try {
-    const { data: categories, error } = await supabase
+    const { data: categories, error } = await supabaseAdmin
       .from('service_categories')
       .select('*')
       .is('parent_category_id', null) // <--- CRITICAL: Only Parents
@@ -261,7 +261,7 @@ router.get('/categories/children/:parentId', async (req, res) => {
   const lang = getLang(req);
   const { parentId } = req.params;
   try {
-    const { data: categories, error } = await supabase
+    const { data: categories, error } = await supabaseAdmin
       .from('service_categories')
       .select('*')
       .eq('parent_category_id', parentId) // <--- CRITICAL: Only Children
@@ -289,7 +289,7 @@ router.get('/search', async (req, res) => {
 
     try {
         // 1. Find Category IDs that match the search (e.g., "Socket")
-        const { data: matchedCats } = await supabase
+        const { data: matchedCats } = await supabaseAdmin
             .from('service_categories')
             .select('id')
             .ilike('name', `%${query}%`);
@@ -298,7 +298,7 @@ router.get('/search', async (req, res) => {
 
         // 2. Search Services (Title/Desc Match)
         // We look for: Title/Desc matches
-        const { data: services, error: svcError } = await supabase
+        const { data: services, error: svcError } = await supabaseAdmin
             .from('services')
             .select(`
                 *,
@@ -325,7 +325,7 @@ router.get('/search', async (req, res) => {
         // relying on the provider putting keywords in the description. 
         // BUT, if you want exact match on an option name:
         /*
-        const { data: standaloneServices } = await supabase
+        const { data: standaloneServices } = await supabaseAdmin
             .from('services')
             .select(...)
             .eq('status', 'active')
@@ -335,7 +335,7 @@ router.get('/search', async (req, res) => {
         // 4. Fetch by Category ID matches (Backup)
         let catMatchedServices = [];
         if (matchedCatIds.length > 0) {
-            const { data } = await supabase
+            const { data } = await supabaseAdmin
                 .from('services')
                 .select(`
                     *,
@@ -358,7 +358,7 @@ router.get('/search', async (req, res) => {
         const uniqueServices = Array.from(new Map(combined.map(item => [item['id'], item])).values());
 
         // 5. Search Providers (by name)
-        const { data: providers } = await supabase
+        const { data: providers } = await supabaseAdmin
             .from('profiles')
             .select('id, full_name, profile_picture_url, nationality')
             .ilike('full_name', `%${query}%`)
@@ -397,7 +397,7 @@ router.get('/categories/search/dropdown', async (req, res) => {
 
     try {
         // Fetch categories matching query
-        const { data, error } = await supabase
+        const { data, error } = await supabaseAdmin
             .from('service_categories')
             .select('*')
             .ilike('name', `%${query}%`)
@@ -410,7 +410,7 @@ router.get('/categories/search/dropdown', async (req, res) => {
         const rows = (data || []).filter(isActiveCategory);
         const parentIds = [...new Set(rows.map(c => c.parent_category_id).filter(Boolean))];
         const { data: parents } = parentIds.length
-            ? await supabase.from('service_categories').select('*').in('id', parentIds)
+            ? await supabaseAdmin.from('service_categories').select('*').in('id', parentIds)
             : { data: [] };
         const parentById = new Map((parents || []).filter(isActiveCategory).map(p => [p.id, localiseCategory(p, lang)]));
         const categories = rows

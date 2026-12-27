@@ -108,7 +108,7 @@ router.post('/', authenticateToken, async (req, res) => {
 router.get('/provider/:providerId', async (req, res) => {
   const { providerId } = req.params;
   try {
-    const { data: reviews, error } = await supabase
+    const { data: reviews, error } = await supabaseAdmin
       .from('reviews')
       .select('*, profiles:reviewer_id(full_name, profile_picture_url), services:service_id(id, title)')
       .or(`provider_id.eq.${providerId},and(reviewee_id.eq.${providerId},reviewer_role.eq.client)`)
@@ -145,7 +145,7 @@ router.get('/:serviceId', async (req, res) => {
   const { serviceId } = req.params;
 
   try {
-    const { data: reviews, error } = await supabase
+    const { data: reviews, error } = await supabaseAdmin
       .from('reviews')
       .select('*, profiles:reviewer_id(full_name, profile_picture_url), bookings:booking_id(status)')
       .eq('service_id', serviceId)

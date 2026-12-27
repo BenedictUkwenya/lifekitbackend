@@ -42,6 +42,7 @@ const DEFAULTS = {
   event_ticket_fee: { value: 2, type: 'number', min: 0, max: 100, label: 'Event ticket service fee (GEL per order)' },
   booking_horizon_days: { value: 25, type: 'number', min: 1, max: 365, label: 'Booking horizon (days)' },
   free_cancellation_hours: { value: 24, type: 'number', min: 0, max: 720, label: 'Free cancellation (hours)' },
+  overdue_after_hours: { value: 3, type: 'number', min: 0, max: 72, label: 'A booking counts as overdue this long after its start (hours)' },
   auto_complete_hours: { value: 48, type: 'number', min: 1, max: 720, label: 'Auto-complete (hours)' },
   confirmation_reminder_hours: { value: 24, type: 'number', min: 1, max: 168, label: 'Confirmation reminder (hours after service)' },
   session_reminder_hours: { value: 24, type: 'number', min: 1, max: 168, label: 'Session reminder (hours before a booked session)' },

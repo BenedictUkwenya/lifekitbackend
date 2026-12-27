@@ -84,6 +84,7 @@ const isActiveCategory = (c) => Boolean(c) && c.is_active !== false;
 module.exports = {
   OPTION_UNITS,
   MAX_OPTIONS,
+  MAX_PRICE,
   normalizeServiceOptions,
   fromPrice,
   optionSubsetTotals,

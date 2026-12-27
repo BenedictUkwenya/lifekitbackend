@@ -26,6 +26,20 @@ const upload = multer({
 });
 
 const BUCKET_NAME = 'lifekit_images';
+// The bucket is public, so only pictures get in (no web pages, scripts, SVG).
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp', 'image/tiff']);
+const FORMAT_TYPES = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heif: 'image/heic', tiff: 'image/tiff' };
+
+/** The picture's real type, read from its bytes; null when it isn't one. */
+async function realImageType(buffer) {
+  // sharp can't always decode iPhone HEIC, but the file header names it.
+  if (buffer.subarray(4, 8).toString('latin1') === 'ftyp' && /^(heic|heix|heif|mif1|msf1|hevc|avif)$/.test(buffer.subarray(8, 12).toString('latin1'))) return 'image/heic';
+  try {
+    return FORMAT_TYPES[(await sharp(buffer).metadata()).format] || null;
+  } catch {
+    return null;
+  }
+}
 const { PRIVATE_BUCKET, VIEW_TTL_SECONDS } = require('../services/disputePhotos');
 const PRIVATE_FOLDERS = new Set(['disputes']);
 
@@ -41,11 +55,16 @@ router.post('/upload/:folder', authenticateToken, upload.single('file'), async (
     return res.status(400).json({ error: `Invalid folder. Allowed: ${allowedFolders.join(', ')}` });
   }
 
+  const imageType = IMAGE_TYPES.has((file.mimetype || '').toLowerCase()) ? await realImageType(file.buffer) : null;
+  if (!imageType) {
+    return res.status(415).json({ error: 'Please upload a photo (JPG, PNG, WebP or HEIC).', code: 'not_an_image' });
+  }
+
   const timestamp = Date.now();
   let body = file.buffer;
-  let contentType = file.mimetype;
+  let contentType = imageType;
   let baseName = file.originalname.replace(/[^a-zA-Z0-9.]/g, '_');
-  if ((file.mimetype || '').startsWith('image/') && file.mimetype !== 'image/gif') {
+  if (imageType !== 'image/gif') {
     try {
       body = await optimizeImage(file.buffer, folder);
       contentType = 'image/webp';
@@ -99,3 +118,4 @@ router.post('/upload/:folder', authenticateToken, upload.single('file'), async (
 });
 
 module.exports = router;
+module.exports.realImageType = realImageType;

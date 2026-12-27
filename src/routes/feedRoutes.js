@@ -85,7 +85,7 @@ router.get('/posts', authenticateToken, async (req, res) => {
   // Topic chips in the app (Skill offer, Tips, Swap, ...) filter by post tag.
   const tag = POST_TAGS.includes(req.query.tag) ? req.query.tag : null;
   try {
-    let query = supabase
+    let query = supabaseAdmin
       .from('posts')
       .select(`
         *,
@@ -223,7 +223,7 @@ router.post('/posts/share-service/:serviceId', authenticateToken, async (req, re
 // 2. GET /feeds/events (Public - For Mobile App)
 router.get('/events', async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from('events')
       .select('*')
       .eq('is_active', true)

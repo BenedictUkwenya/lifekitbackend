@@ -12,6 +12,19 @@ const card = (extra = {}) => ({
   payment_method: 'card', service_price: 60, service_fee: 3, total_amount: 63,
   payment_status: 'captured', flitt_order_id: 'lk-1', ...extra,
 });
+// Before 24 Dec 2026 the card paid the service price too.
+const fullCard = (extra = {}) => card({ captured_amount: 63, ...extra });
+
+test('fee-only booking: the card pays just the 3 GEL fee and LifeKit owes the provider nothing', () => {
+  const m = moneyBreakdown(card({ card_origin: 'domestic', captured_amount: 3 }), settings, 3);
+  assert.equal(m.service_price, 60);
+  assert.equal(m.total, 3);
+  assert.equal(m.captured, 3);
+  assert.equal(m.flitt_fee, 0.06);
+  assert.equal(m.provider_share, 0);
+  assert.equal(m.commission, 0);
+  assert.equal(m.lifekit_net, 2.94);
+});
 
 test('card origin comes from the BIN and the list of Georgian BINs', () => {
   assert.equal(cardOrigin('409312', settings), 'domestic');
@@ -27,8 +40,8 @@ test('Flitt fee: reported in tetri when Flitt sends it, else null', () => {
   assert.deepEqual(f, { card_bin: '444455', card_origin: 'foreign', flitt_fee_reported: null, flitt_payment_id: '9' });
 });
 
-test('a captured 60 GEL booking: 63 paid, 2% Flitt fee, provider 60, LifeKit keeps the rest', () => {
-  const m = moneyBreakdown(card({ card_origin: 'domestic' }), settings, 0);
+test('an older, fully card-paid 60 GEL booking: 63 paid, 2% Flitt fee, provider 60, LifeKit keeps the rest', () => {
+  const m = moneyBreakdown(fullCard({ card_origin: 'domestic' }), settings, 0);
   assert.equal(m.total, 63);
   assert.equal(m.captured, 63);
   assert.equal(m.flitt_fee, 1.26);
@@ -38,8 +51,8 @@ test('a captured 60 GEL booking: 63 paid, 2% Flitt fee, provider 60, LifeKit kee
 });
 
 test('foreign cards pay 2.5%; Flitt\'s reported fee wins over the estimate', () => {
-  assert.equal(moneyBreakdown(card({ card_origin: 'foreign' }), settings).flitt_fee, 1.58);
-  const r = moneyBreakdown(card({ card_origin: 'foreign', flitt_fee_reported: 1.5 }), settings);
+  assert.equal(moneyBreakdown(fullCard({ card_origin: 'foreign' }), settings).flitt_fee, 1.58);
+  const r = moneyBreakdown(fullCard({ card_origin: 'foreign', flitt_fee_reported: 1.5 }), settings);
   assert.equal(r.flitt_fee, 1.5);
   assert.equal(r.flitt_fee_estimated, false);
 });
@@ -58,13 +71,13 @@ test('a released hold costs nothing and pays nobody', () => {
   assert.equal(m.captured, 0);
   assert.equal(m.flitt_fee, 0);
   assert.equal(m.provider_share, 0);
-  assert.equal(m.refunded, 63);
+  assert.equal(m.refunded, 3); // only the fee was ever held
 });
 
 test('held money is not counted as captured yet; totals add up', () => {
   const held = moneyBreakdown(card({ payment_status: 'held' }), settings);
   assert.equal(held.captured, null);
-  const t = sumBreakdowns([moneyBreakdown(card({ card_origin: 'domestic' }), settings), held]);
+  const t = sumBreakdowns([moneyBreakdown(fullCard({ card_origin: 'domestic' }), settings), held]);
   assert.equal(t.captured, 63);
   assert.equal(t.service_fee, 6);
   assert.equal(t.lifekit_net, 1.74);

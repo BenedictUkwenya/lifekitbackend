@@ -10,8 +10,9 @@ const { IN_APP_PAYMENTS, CARD_PAYMENTS, heldInApp } = require('../config/payment
 const { startCardCheckout } = require('../services/cardCheckout');
 const { announceBookingRequest } = require('../services/bookingAnnounce');
 const { getSettings } = require('../config/settings');
-const { hasStarted } = require('../utils/bookingTiming');
+const { hasStarted, isOverdue } = require('../utils/bookingTiming');
 const { priceBooking, chargedAmount } = require('../services/pricing');
+const { BLOCKING_STATUSES, SLOT_TAKEN, bookingDuration, blockedSlots, isSlotTaken } = require('../services/availability');
 const {
   BOOKING_STATUS,
   normalizeBookingStatus,
@@ -48,33 +49,28 @@ async function noticeFor(userId, key, vars = {}) {
   return { title: t(`notifications.${key}.title`, lang, vars), message: t(`notifications.${key}.message`, lang, vars) };
 }
 
-const isBookingOverdue = (booking, now = new Date()) => {
-  const normalizedStatus = normalizeBookingStatus(booking?.status);
-  if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
-
-  const scheduledAt = new Date(booking.scheduled_time);
-  if (Number.isNaN(scheduledAt.getTime())) return false;
-
-  return scheduledAt.getTime() < now.getTime();
-};
-
-const appendVirtualOverdueStatus = (bookings = [], now = new Date()) =>
+const appendVirtualOverdueStatus = (bookings, now, graceHours) =>
   bookings.map((booking) => ({
     ...booking,
-    is_overdue: isBookingOverdue(booking, now)
+    is_overdue: isOverdue(booking, now, graceHours)
   }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The last moment a booking may be placed for: the end of the calendar day
- * `horizonDays` ahead (UTC, like every other timestamp we store). Comparing
+ * `horizonDays` ahead, in UTC or Tbilisi, whichever ends later (between 00:00
+ * and 04:00 Tbilisi is already a day ahead of UTC). Comparing
  * whole days keeps this rule and the app's date picker in agreement whatever
  * time of day the client checks out.
  */
 function bookingHorizonEnd(now, horizonDays) {
-  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return new Date(midnight + horizonDays * DAY_MS + DAY_MS - 1);
+  const endOf = (offsetMs) => {
+    const local = new Date(now.getTime() + offsetMs);
+    const midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+    return midnight + (horizonDays + 1) * DAY_MS - 1 - offsetMs;
+  };
+  return new Date(Math.max(endOf(0), endOf(4 * 60 * 60 * 1000)));
 }
 
 /** True when `scheduledTime` is in the future and inside the booking horizon. */
@@ -222,12 +218,19 @@ router.post('/', authenticateToken, async (req, res) => {
   try {
     const { data: service, error: serviceError } = await supabaseAdmin 
       .from('services')
-      .select('provider_id, price, title, pricing_type, service_options')
+      .select('provider_id, price, title, pricing_type, service_options, status')
       .eq('id', service_id)
       .single();
 
     if (serviceError || !service) {
       return res.status(404).json({ error: 'Service not found.' });
+    }
+    if (service.provider_id === clientId) {
+      return res.status(400).json({ error: 'You cannot book your own service.', code: 'own_service' });
+    }
+    // Drafts, hidden, rejected and suspended listings can't be booked by id.
+    if (service.status !== 'active') {
+      return res.status(409).json({ error: 'This service is not available right now.', code: 'service_unavailable' });
     }
 
     // Never trust the client's amount — negative or free-form values would
@@ -249,6 +252,11 @@ router.post('/', authenticateToken, async (req, res) => {
         code: 'outside_booking_horizon',
       });
     }
+
+    const duration = bookingDuration(service, price);
+    if (await isSlotTaken(supabaseAdmin, {
+      providerId: service.provider_id, clientId, wanted: { scheduled_time, ...duration },
+    })) return res.status(409).json(SLOT_TAKEN);
 
     // The customer pays the service price plus the platform fee. Both are
     // computed here from settings; the client's arithmetic is only a preview.
@@ -341,6 +349,7 @@ router.post('/', authenticateToken, async (req, res) => {
         provider_id: service.provider_id,
         service_id,
         scheduled_time,
+        ...duration,
         location_details,
         total_price,
         service_price: quote.service_price,
@@ -749,7 +758,7 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
 
   try {
     const { data: booking } = await supabaseAdmin
-      .from('bookings').select('id, client_id, provider_id, status, services(title)')
+      .from('bookings').select('id, client_id, provider_id, status, pricing_type, duration_hours, services(title)')
       .eq('id', id).maybeSingle();
     if (!booking || booking.client_id !== clientId) {
       return res.status(404).json({ error: 'Booking not found.' });
@@ -757,6 +766,9 @@ router.put('/:id/details', authenticateToken, async (req, res) => {
     if (normalizeBookingStatus(booking.status) !== BOOKING_STATUS.REQUESTED) {
       return res.status(409).json({ error: 'The provider has already responded, so this booking can no longer be edited. Message them instead.' });
     }
+    if (update.scheduled_time && await isSlotTaken(supabaseAdmin, {
+      providerId: booking.provider_id, clientId, ignoreId: id, wanted: { ...booking, scheduled_time: update.scheduled_time },
+    })) return res.status(409).json(SLOT_TAKEN);
 
     const { data: updated } = await supabaseAdmin
       .from('bookings').update({ ...update, updated_at: new Date().toISOString() })
@@ -1109,7 +1121,7 @@ router.get('/client', authenticateToken, async (req, res) => {
     if (error) return res.status(400).json({ error: error.message });
 
     const now = new Date();
-    const bookingsWithOverdueStatus = appendVirtualOverdueStatus(bookings || [], now);
+    const bookingsWithOverdueStatus = appendVirtualOverdueStatus(bookings || [], now, (await getSettings()).overdue_after_hours);
 
     try {
       await sendOverdueNudgesIfNeeded(bookingsWithOverdueStatus);
@@ -1135,7 +1147,7 @@ router.get('/provider', authenticateToken, async (req, res) => {
     if (error) return res.status(400).json({ error: error.message });
 
     const now = new Date();
-    const requestsWithOverdueStatus = appendVirtualOverdueStatus(requests || [], now);
+    const requestsWithOverdueStatus = appendVirtualOverdueStatus(requests || [], now, (await getSettings()).overdue_after_hours);
 
     try {
       await sendOverdueNudgesIfNeeded(requestsWithOverdueStatus);
@@ -1161,33 +1173,13 @@ router.get('/provider-schedule/:providerId', async (req, res) => {
       .from('bookings')
       .select('scheduled_time, status, duration_hours, pricing_type')
       .eq('provider_id', providerId)
-      .in('status', [BOOKING_STATUS.REQUESTED, BOOKING_STATUS.BOOKED, BOOKING_STATUS.AWAITING_CONFIRMATION]); 
+      .in('status', BLOCKING_STATUSES)
+      // Past days can't be booked anyway.
+      .gte('scheduled_time', new Date(Date.now() - 2 * DAY_MS).toISOString());
 
     if (error) throw error;
 
-    const blockedSlots = bookings.map(b => {
-      const start = new Date(b.scheduled_time);
-
-      if (b.pricing_type === 'hourly') {
-        // Block only the booked hours
-        const end = new Date(start);
-        end.setHours(end.getHours() + (b.duration_hours || 1));
-        return {
-          day: start.toISOString().split('T')[0],
-          start_time: start.toTimeString().slice(0, 5),
-          end_time: end.toTimeString().slice(0, 5),
-          blocked: false
-        };
-      } else {
-        // Fixed-price → block the entire day
-        return {
-          day: start.toISOString().split('T')[0],
-          blocked: true
-        };
-      }
-    });
-
-    res.status(200).json({ schedule: blockedSlots });
+    res.status(200).json({ schedule: (bookings || []).flatMap(blockedSlots) });
   } catch (error) {
     console.error('Provider schedule error:', error.message);
     res.status(500).json({ error: error.message });

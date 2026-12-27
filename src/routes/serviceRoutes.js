@@ -11,7 +11,7 @@ const authenticateToken = require('../middleware/authMiddleware');
 const { edgeCache } = require('../middleware/edgeCache');
 const { translateFields } = require('../utils/autoTranslate');
 const { afterResponse } = require('../utils/background');
-const { normalizeServiceOptions, fromPrice, isActiveCategory } = require('../services/serviceOptions');
+const { normalizeServiceOptions, fromPrice, isActiveCategory, MAX_PRICE } = require('../services/serviceOptions');
 
 // What a customer sees: changing any of these on a live listing needs approval.
 const LISTING_CONTENT_FIELDS = [
@@ -93,7 +93,7 @@ router.get('/my-services', authenticateToken, async (req, res) => {
         // After a downgrade, park listings over the plan (no-op while paid plans are off).
         await enforceListings(providerId).catch((e) => console.error('[plans] my-services', e.message));
 
-        const { data: services, error } = await supabase
+        const { data: services, error } = await supabaseAdmin
             .from('services')
             .select('*, service_categories(name, name_translations)')
             .eq('provider_id', providerId)
@@ -148,7 +148,7 @@ router.post('/', authenticateToken, async (req, res) => {
 
     try {
         // 1. Fetch details of selected categories
-        const { data: foundCats, error: catError } = await supabase
+        const { data: foundCats, error: catError } = await supabaseAdmin
             .from('service_categories')
             .select('*')
             .in('id', category_ids);
@@ -170,7 +170,7 @@ router.post('/', authenticateToken, async (req, res) => {
         if (!firstCat.parent_category_id) {
             parentCat = { ...firstCat, is_standalone: true };
         } else {
-            const { data: parent } = await supabase
+            const { data: parent } = await supabaseAdmin
                 .from('service_categories')
                 .select('*')
                 .eq('id', firstCat.parent_category_id)
@@ -215,7 +215,7 @@ router.post('/', authenticateToken, async (req, res) => {
                 ? `Professional ${parentCat.name} services including ${options.map(o => o.name).join(', ')}.`
                 : `Professional ${parentCat.name} services.`;
 
-            const { data, error } = await supabase
+            const { data, error } = await supabaseAdmin
                 .from('services')
                 .insert({
                     provider_id: providerId,
@@ -260,7 +260,7 @@ router.post('/', authenticateToken, async (req, res) => {
             is_skill_swap_available: is_skill_swap_available
         }));
 
-        const { data, error } = await supabase.from('services').insert(servicesToInsert).select(); 
+        const { data, error } = await supabaseAdmin.from('services').insert(servicesToInsert).select(); 
         if (error) throw error;
 
         // Fire-and-forget: translate all inserted services in the background
@@ -330,7 +330,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
     const updateData = {};
     if (title !== undefined) updateData.title = title;
     if (description !== undefined) updateData.description = description;
-    if (price !== undefined) updateData.price = price;
+    if (price !== undefined) {
+        const amount = Math.round(Number(price) * 100) / 100;
+        if (!Number.isFinite(amount) || amount < 0 || amount > MAX_PRICE) {
+            return res.status(400).json({ error: 'Enter a valid price.', code: 'invalid_price' });
+        }
+        updateData.price = amount;
+    }
     if (currency !== undefined) updateData.currency = 'GEL'; // brief: lari only
     if (image_urls !== undefined) updateData.image_urls = image_urls;
     if (location_text !== undefined) updateData.location_text = location_text;
@@ -354,7 +360,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     // Providers can set their service active/inactive directly (no admin approval needed)
 
     try {
-        const { data: existingService, error: existingServiceError } = await supabase
+        const { data: existingService, error: existingServiceError } = await supabaseAdmin
             .from('services')
             .select('*')
             .eq('id', id)
@@ -484,7 +490,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
         // 2. Update the Service Table
         let data = existingService;
         if (shouldUpdateServiceTable) {
-            const { data: updatedData, error } = await supabase
+            const { data: updatedData, error } = await supabaseAdmin
                 .from('services')
                 .update(updateData)
                 .eq('id', id)
@@ -560,7 +566,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     const providerId = req.user.id;
 
     try {
-        const { data: deletedService, error } = await supabase
+        const { data: deletedService, error } = await supabaseAdmin
             .from('services')
             .delete()
             .eq('id', id)
@@ -599,7 +605,7 @@ router.get('/category/:categoryId', async (req, res) => {
 
     try {
         // 1. Get details of the requested category (Check if it has a parent)
-        const { data: currentCat, error: catError } = await supabase
+        const { data: currentCat, error: catError } = await supabaseAdmin
             .from('service_categories')
             .select('id, parent_category_id')
             .eq('id', categoryId)
@@ -608,7 +614,7 @@ router.get('/category/:categoryId', async (req, res) => {
         if (catError) throw catError;
 
         // 2. Get all Sub-Category IDs (Downwards)
-        const { data: subCategories } = await supabase
+        const { data: subCategories } = await supabaseAdmin
             .from('service_categories')
             .select('id')
             .eq('parent_category_id', categoryId);
@@ -628,7 +634,7 @@ router.get('/category/:categoryId', async (req, res) => {
         }
 
         // 4. Fetch Services
-        const { data: services, error } = await supabase
+        const { data: services, error } = await supabaseAdmin
             .from('services')
             .select(`
                 *, 
@@ -683,7 +689,7 @@ router.get('/store', edgeCache(60, { byLanguage: true }), async (req, res) => {
     const lang = getLang(req);
     try {
         const [{ data: services, error }, { data: cats, error: catError }] = await Promise.all([
-            supabase
+            supabaseAdmin
                 .from('services')
                 .select(`
                     *,
@@ -694,7 +700,7 @@ router.get('/store', edgeCache(60, { byLanguage: true }), async (req, res) => {
                 .not('profiles', 'is', null)
                 .order('created_at', { ascending: false })
                 .limit(500),
-            supabase.from('service_categories').select('*'),
+            supabaseAdmin.from('service_categories').select('*'),
         ]);
         if (error) throw error;
         if (catError) throw catError;
@@ -739,7 +745,7 @@ router.get('/provider/:providerId', async (req, res) => {
     const lang = getLang(req);
 
     try {
-        const { data: services, error } = await supabase
+        const { data: services, error } = await supabaseAdmin
             .from('services')
             .select('*, service_categories(name, name_translations)')
             .eq('provider_id', providerId)
@@ -752,7 +758,7 @@ router.get('/provider/:providerId', async (req, res) => {
         }
         
         // Fetch provider profile separately
-        const { data: profile } = await supabase
+        const { data: profile } = await supabaseAdmin
             .from('profiles')
             .select('full_name, profile_picture_url, nationality, bio, created_at')
             .eq('id', providerId)
@@ -781,7 +787,7 @@ router.get('/:id', async (req, res) => {
     const lang = getLang(req);
 
     try {
-        const { data: service, error } = await supabase
+        const { data: service, error } = await supabaseAdmin
             .from('services')
             .select('*, profiles(full_name, profile_picture_url, nationality), service_categories(name, name_translations)') 
             .eq('id', id)

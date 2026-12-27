@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { hasStarted } = require('../src/utils/bookingTiming');
+const { hasStarted, isOverdue } = require('../src/utils/bookingTiming');
 
 const now = new Date('2026-12-03T18:00:00Z');
 
@@ -17,4 +17,14 @@ test('missing or bad times never block completion', () => {
   assert.equal(hasStarted({}, now), true);
   assert.equal(hasStarted({ scheduled_time: 'nope' }, now), true);
   assert.equal(hasStarted(null, now), true);
+});
+
+test('a booking is overdue only after the grace hours, not at its start', () => {
+  const at = (t, status = 'booked') => isOverdue({ status, scheduled_time: t }, now, 3);
+  assert.equal(at('2026-12-03T17:59:00Z'), false);
+  assert.equal(at('2026-12-03T15:30:00Z'), false);
+  assert.equal(at('2026-12-03T14:30:00Z'), true);
+  assert.equal(at('2026-12-01T09:00:00Z', 'requested'), false);
+  assert.equal(at('2026-12-01T09:00:00Z', 'completed'), false);
+  assert.equal(at('nope'), false);
 });

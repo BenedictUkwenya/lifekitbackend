@@ -302,7 +302,7 @@ router.post('/login', async (req, res) => {
     }
 
     // 4. Fetch Profile (Existing logic...)
-    const { data: fetchedProfile } = await supabase
+    const { data: fetchedProfile } = await supabaseAdmin
       .from('profiles')
       .select('*')
       .eq('id', data.user.id)
@@ -596,7 +596,9 @@ router.post('/verify-otp', async (req, res) => {
 
 router.post('/logout', authenticateToken, async (req, res) => {
   try {
-    const { error } = await supabase.auth.signOut();
+    // This user's own session: the shared client may hold someone else's.
+    const token = req.headers.authorization.split(' ')[1];
+    const { error } = await supabaseAdmin.auth.admin.signOut(token, 'local');
     
     if (error) {
       return res.status(500).json({ error: error.message });
@@ -656,7 +658,7 @@ router.put('/update-password', authenticateToken, async (req, res) => {
 
   try {
     // 1. Get user's email from the profiles table
-    const { data: profile, error: profileError } = await supabase
+    const { data: profile, error: profileError } = await supabaseAdmin
       .from('profiles')
       .select('email')
       .eq('id', userId)

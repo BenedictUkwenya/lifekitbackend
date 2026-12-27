@@ -115,6 +115,8 @@ test('horizon: rejects the day after the horizon, the past and junk', () => {
 test('horizon: a slow checkout still accepts "now"', () => {
   const justNow = new Date(NOW.getTime() - 2 * 60 * 1000).toISOString();
   assert.equal(isWithinBookingHorizon(justNow, NOW, 25), true);
+  // 02:00 in Tbilisi on 3 Dec (22:00 UTC on the 2nd): 28 Dec is day 25 there.
+  assert.equal(isWithinBookingHorizon('2026-12-28T14:00:00.000Z', new Date('2026-12-02T22:00:00.000Z'), 25), true);
 });
 
 test('price validation still guards the fee base', () => {

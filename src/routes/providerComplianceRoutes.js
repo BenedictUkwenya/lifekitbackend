@@ -17,6 +17,7 @@
 // Files go to the private bucket provider_docs and are only ever served
 // through signed URLs that expire after a few minutes.
 const express = require('express');
+const { statementLines } = require('../services/providerStats');
 const { afterResponse } = require('../utils/background');
 const { notifyAdmins } = require('../services/notificationService');
 const multer = require('multer');
@@ -403,16 +404,7 @@ router.get('/statement', async (req, res) => {
     ]);
     if (bErr) throw bErr;
     if (pErr) throw pErr;
-    const lines = (bookings || []).map((b) => ({
-      id: b.id,
-      title: b.services?.title || null,
-      date: b.scheduled_time,
-      status: b.status,
-      payment_method: b.payment_method,
-      service_price: Number(b.service_price ?? b.total_price) || 0,
-      paid_in_app: b.payment_method === 'card' || b.payment_method === 'wallet',
-      payout_id: b.payout_id,
-    }));
+    const lines = statementLines(bookings);
     const sent = (payouts || []).filter((p) => p.status === 'sent');
     res.json({
       month,

@@ -311,13 +311,14 @@ async function sendSignupOtpEmail({ email, fullName, otp, lang = 'en' }) {
   const intro = t('emails.signupOtp.intro', lang);
   const expiry = t('emails.signupOtp.expiry', lang);
 
-  const titleHtml = `Welcome, ${escapeHtml(name)}!`;
+  const tagline = t('emails.signupOtp.subtitle', lang);
+  const titleHtml = escapeHtml(welcomeTitle);
 
   const bodyHtml = `
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
       <tr>
         <td style="padding:0 0 4px;">
-          <p style="margin:0;font-size:17px;line-height:1.6;color:#666666;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">You're one step away from joining LifeKit</p>
+          <p style="margin:0;font-size:17px;line-height:1.6;color:#666666;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">${escapeHtml(tagline)}</p>
         </td>
       </tr>
       <tr><td style="height:8px;"></td></tr>
@@ -356,7 +357,7 @@ async function sendSignupOtpEmail({ email, fullName, otp, lang = 'en' }) {
     bodyHtml,
     variant: 'welcome',
   });
-  const text = `${welcomeTitle}\n\nYou're one step away from joining LifeKit\n\n${intro}\n\nYour code: ${otp}\n\n${expiry}`;
+  const text = `${welcomeTitle}\n\n${tagline}\n\n${intro}\n\n${otp}\n\n${expiry}`;
 
   return sendEmail({ to: email, subject, html, text });
 }

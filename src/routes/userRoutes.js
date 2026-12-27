@@ -1,5 +1,6 @@
 // src/routes/userRoutes.js
 const express = require('express');
+const { providerStats } = require('../services/providerStats');
 const router = express.Router();
 // CHANGE 1: Import supabaseAdmin to bypass RLS for updates
 const { supabase, supabaseAdmin } = require('../config/supabase');
@@ -73,7 +74,7 @@ router.get('/profile', authenticateToken, async (req, res) => {
   const lang = getLang(req);
 
   try {
-    const { data: profile, error } = await supabase
+    const { data: profile, error } = await supabaseAdmin
       .from('profiles')
       .select('*')
       .eq('id', userId)
@@ -709,51 +710,30 @@ router.get('/provider-stats', authenticateToken, async (req, res) => {
   const userId = req.user.id;
 
   try {
-    // 1. Get All Completed Bookings
-    const { data: bookings, error } = await supabase
+    // Own bookings only (filtered by the signed-in user). The anon client has
+    // no user session here, so RLS hid every row and the dashboard showed 0.
+    const { data: bookings, error } = await supabaseAdmin
       .from('bookings')
-      .select('total_price, created_at')
+      .select('total_price, scheduled_time, created_at')
       .eq('provider_id', userId)
       .eq('status', 'completed');
 
     if (error) throw error;
-
-    // 2. Calculate Totals
-    let totalEarnings = 0;
-    let completedJobs = bookings.length;
-    
-    // 3. Prepare Chart Data (Last 7 Days)
-    const chartData = Array(7).fill(0); // [0, 0, 0, 0, 0, 0, 0]
-    const today = new Date();
-    
-    bookings.forEach(b => {
-      totalEarnings += parseFloat(b.total_price);
-
-      // Check if booking was in the last 7 days
-      const bookingDate = new Date(b.created_at);
-      const diffTime = Math.abs(today - bookingDate);
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
-
-      if (diffDays <= 7) {
-        // Map to array index (7 days ago = index 0, Today = index 6)
-        const index = 7 - diffDays; 
-        if (index >= 0) chartData[index] += parseFloat(b.total_price);
-      }
-    });
+    const { totalEarnings, completedJobs, chartData } = providerStats(bookings);
 
     // 4. Get Review Stats
-    const { data: reviews } = await supabase
+    const { data: reviews } = await supabaseAdmin
       .from('reviews')
       .select('rating')
       .eq('provider_id', userId);
       
-    const reviewCount = reviews.length;
+    const reviewCount = (reviews || []).length;
     const avgRating = reviewCount > 0 
         ? (reviews.reduce((a, b) => a + b.rating, 0) / reviewCount).toFixed(1) 
         : "0.0";
 
     // 5. Get Trial Info
-    const { data: providerProfile } = await supabase
+    const { data: providerProfile } = await supabaseAdmin
       .from('profiles')
       .select('trial_end_date')
       .eq('id', userId)

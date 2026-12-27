@@ -45,8 +45,9 @@ let server;
 let base;
 before(async () => {
   supabase.auth.getUser = async () => ({ data: { user: { id: 'p1' } }, error: null });
-  supabase.from = (table) => {
-    if (table !== 'services') throw new Error('unexpected table ' + table);
+  // The public client must never be used for data.
+  supabase.from = (table) => { throw new Error('public client used for ' + table); };
+  const services = () => {
     let pending = null;
     return chain(
       () => (pending ? { data: { ...existing, ...pending }, error: null } : { data: existing, error: null }),
@@ -55,9 +56,9 @@ before(async () => {
   };
   // Settings: approval on, provider verification off so publishing isn't
   // blocked by account checks in this test.
-  supabaseAdmin.from = (table) => chain(() => (table === 'platform_settings'
+  supabaseAdmin.from = (table) => (table === 'services' ? services() : chain(() => (table === 'platform_settings'
     ? { data: [{ key: 'provider_verification_required', value: false }], error: null }
-    : { data: null, error: null }));
+    : { data: null, error: null })));
   server = http.createServer(app);
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -103,4 +104,13 @@ test('a suspended provider cannot republish', async () => {
   const res = await put({ status: 'active' });
   assert.equal(res.status, 403);
   assert.equal((await res.json()).code, 'provider_suspended');
+});
+
+test('a price must be a sensible number', async () => {
+  for (const price of [-5, 'abc', 1e9]) {
+    const res = await put({ price });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, 'invalid_price');
+  }
+  assert.equal(updates.length, 0);
 });

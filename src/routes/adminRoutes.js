@@ -9,6 +9,7 @@ const chatRoutes = require('./chatRoutes');
 const { heldInApp } = require('../config/payments');
 const { chargedAmount, roundTetri } = require('../services/pricing');
 const { getSettings } = require('../config/settings');
+const { isOverdue } = require('../utils/bookingTiming');
 const { commissionPercentFor } = require('../config/plans');
 const { moneyBreakdown, sumBreakdowns } = require('../services/bookingMoney');
 const { PAYMENT_ACTION, RuleError, partialRefundSplit, workingDaysBetween } = require('../services/bookingRules');
@@ -53,14 +54,6 @@ router.use(authenticateAdmin);
 // Commission rate for the legacy wallet reports comes from settings (was a
 // hard-coded 8% that disagreed with platform_settings).
 const commissionRate = async () => (Number((await getSettings()).provider_commission_percent) || 0) / 100;
-const isOverdueBooking = (booking, now = new Date()) => {
-  const normalizedStatus = String(booking?.status || '').toLowerCase();
-  if (normalizedStatus !== BOOKING_STATUS.BOOKED || !booking?.scheduled_time) return false;
-  const scheduledAt = new Date(booking.scheduled_time);
-  if (Number.isNaN(scheduledAt.getTime())) return false;
-  return scheduledAt.getTime() < now.getTime();
-};
-
 /**
  * =========================================================================
  * 1. NEW: GET /admin/analytics (THE HEAVY LIFTER)
@@ -284,7 +277,7 @@ router.get('/overview', async (req, res) => {
 
     const now = new Date();
     // Compliance queues (each degrades to 0 if a table is missing).
-    const { preauth_alert_day: alertDay = 27 } = await getSettings();
+    const { preauth_alert_day: alertDay = 27, overdue_after_hours: overdueHours } = await getSettings();
     const holdCutoff = new Date(now.getTime() - (alertDay - 1) * 24 * 3600 * 1000).toISOString();
     const soon = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
     const [verif, payoutAcc, docs, idv, holds, certs] = await Promise.all([
@@ -313,7 +306,7 @@ router.get('/overview', async (req, res) => {
       open_tickets: tickets.count || 0,
       pending_reports: reports.count || 0,
       pending_category_requests: requests.count || 0,
-      overdue_jobs: (confirmed.data || []).filter((b) => isOverdueBooking(b, now)).length,
+      overdue_jobs: (confirmed.data || []).filter((b) => isOverdue(b, now, overdueHours)).length,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -419,7 +412,7 @@ router.get('/bookings/all', async (req, res) => {
     // Where every booking's money goes (payments brief step 4).
     const bookings = (data || []).map((booking) => ({
       ...booking,
-      is_overdue: isOverdueBooking(booking, now),
+      is_overdue: isOverdue(booking, now, settings.overdue_after_hours),
       money: moneyBreakdown(booking, settings, commissionPercentFor(booking.provider, booking.created_at, settings)),
     }));
 
@@ -451,7 +444,7 @@ router.post('/bookings/:id/nudge', async (req, res) => {
       return res.status(404).json({ error: 'Booking not found.' });
     }
 
-    if (!isOverdueBooking(booking)) {
+    if (!isOverdue(booking, new Date(), (await getSettings()).overdue_after_hours)) {
       return res.status(400).json({ error: 'Nudge is only available for overdue confirmed bookings.' });
     }
 

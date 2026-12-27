@@ -61,7 +61,7 @@ router.get('/events', edgeCache(120, { byLanguage: true }), async (req, res) => 
   try {
     const { category } = req.query; // optional ?category=Theatre
 
-    let query = supabase
+    let query = supabaseAdmin
       .from('events')
       .select('*')
       .eq('is_active', true)
@@ -88,7 +88,7 @@ router.get('/events', edgeCache(120, { byLanguage: true }), async (req, res) => 
  */
 router.get('/events/featured', edgeCache(120, { byLanguage: true }), async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from('events')
       .select('*')
       .eq('is_active', true)
@@ -110,7 +110,7 @@ router.get('/events/featured', edgeCache(120, { byLanguage: true }), async (req,
  */
 router.get('/events/categories', edgeCache(600, { byLanguage: true }), async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from('events')
       .select('category')
       .eq('is_active', true)
