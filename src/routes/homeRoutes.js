@@ -16,7 +16,8 @@ function getLang(req) {
 
 function localiseCategory(cat, lang) {
   if (!cat || lang === 'en') return cat;
-  return { ...cat, name: cat.name_translations?.[lang] || cat.name };
+  // name_en: the app picks the category's icon and colour from it.
+  return { ...cat, name: cat.name_translations?.[lang] || cat.name, name_en: cat.name };
 }
 
 // Category ids that have at least one active service, counting a service in a

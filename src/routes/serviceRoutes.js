@@ -50,6 +50,7 @@ function localiseService(svc, lang) {
     service_categories: cat ? {
       ...cat,
       name: cat.name_translations?.[lang] || cat.name,
+      name_en: cat.name,
     } : cat,
   };
 }
@@ -725,6 +726,7 @@ router.get('/store', edgeCache(60, { byLanguage: true }), async (req, res) => {
             .map((c) => ({
                 id: c.id,
                 name: (lang !== 'en' && c.name_translations?.[lang]) || c.name,
+                name_en: c.name,
                 count: counts.get(c.id),
             }))
             .sort((a, b) => b.count - a.count);
