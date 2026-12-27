@@ -144,3 +144,16 @@ test('delete: the verified phone is freed and device tokens are removed', async 
   assert.equal(profile[2].verified_phone, null);
   assert.ok(calls.some(([op, table]) => op === 'delete' && table === 'device_tokens'));
 });
+
+test('delete: verification data and document files go too', async () => {
+  results.provider_documents = { data: [{ storage_path: `${USER}/criminal_record/1_a.pdf` }] };
+  const removed = [];
+  Object.defineProperty(supabaseAdmin, 'storage', {
+    configurable: true,
+    value: { from: (bucket) => ({ list: async () => ({ data: [], error: null }), remove: async (p) => { removed.push([bucket, p]); return { data: p, error: null }; } }) },
+  });
+  await deleteAccount(USER);
+  assert.deepEqual(removed, [['provider_docs', [`${USER}/criminal_record/1_a.pdf`]]]);
+  const deleted = calls.filter(([op]) => op === 'delete').map(([, table]) => table);
+  for (const t of ['identity_verifications', 'provider_documents', 'payout_accounts']) assert.ok(deleted.includes(t), t);
+});

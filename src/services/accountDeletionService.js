@@ -9,6 +9,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { CLOSED_BOOKING_STATUSES: CLOSED_STATUSES } = require('../config/bookingStatus');
 
 const BUCKET_NAME = 'lifekit_images';
+const DOCS_BUCKET = 'provider_docs';
 
 // 'chats' stays with the kept messages; 'groups' images may belong to groups
 // that live on under a new creator.
@@ -20,6 +21,10 @@ const CLOSED_BOOKING_STATUSES = `(${[...CLOSED_STATUSES, 'rejected', 'declined']
 const PERSONAL_ROWS = [
   ['notifications', 'user_id'],
   ['payment_details', 'user_id'], // bank details (IBAN) — personal data
+  // Verification data (Privacy Policy, section 6): ID result, documents, IBAN.
+  ['identity_verifications', 'user_id'],
+  ['payout_accounts', 'user_id'],
+  ['provider_documents', 'user_id'],
   ['user_fcm_tokens', 'user_id'],
   ['device_tokens', 'user_id'], // no pushes to a closed account
   ['favourite_providers', 'user_id'],
@@ -143,6 +148,15 @@ async function removePersonalImages(userId) {
   }
 }
 
+/** Certificates and proofs in the private bucket (the signed agreement stays). */
+async function removeProviderFiles(userId) {
+  const { data: docs } = await run(
+    supabaseAdmin.from('provider_documents').select('storage_path').eq('user_id', userId),
+  );
+  const paths = (docs || []).map((d) => d.storage_path).filter(Boolean);
+  if (paths.length) await run(supabaseAdmin.storage.from(DOCS_BUCKET).remove(paths));
+}
+
 /**
  * Removes or anonymises everything personal, then the login. Soft-deleting the
  * login wipes its email, password and sessions but keeps the row that the kept
@@ -185,6 +199,7 @@ async function deleteAccount(userId) {
   await removeInteractions(userId, 'group_post_likes', 'group_posts', 'likes_count');
   await removeInteractions(userId, 'group_comments', 'group_posts', 'comments_count');
 
+  await removeProviderFiles(userId); // before their rows, which hold the paths
   for (const [table, column] of PERSONAL_ROWS) {
     await run(supabaseAdmin.from(table).delete().eq(column, userId));
   }
