@@ -25,11 +25,13 @@ function providerStats(bookings, now = new Date()) {
  * The provider's monthly statement lines. Only wallet bookings (before direct
  * payments) were paid through LifeKit: on a card booking the card pays just
  * LifeKit's fee. A late cancel earned the provider something only when LifeKit
- * held the money, so other late cancels are left out.
+ * held the money, so other late cancels are left out. Free Skill Swap sessions
+ * involve no money, so they aren't on a money statement either.
  */
 function statementLines(bookings) {
   return (bookings || [])
     .filter((b) => b.status !== 'late_cancelled' || b.payment_method === 'wallet')
+    .filter((b) => Number(b.service_price ?? b.total_price) > 0)
     .map((b) => ({
       id: b.id,
       title: b.services?.title || null,

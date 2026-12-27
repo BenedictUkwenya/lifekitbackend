@@ -28,6 +28,7 @@ test('statement: card bookings are paid directly; late cancels only count when L
   const lines = statementLines([
     b(1, 'completed', 'card'), b(2, 'completed', 'direct'), b(3, 'completed', 'wallet'),
     b(4, 'late_cancelled', 'card'), b(5, 'late_cancelled', 'wallet'),
+    { ...b(6, 'completed', 'direct'), total_price: 0 }, // Skill Swap session
   ]);
   assert.deepEqual(lines.map((l) => [l.id, l.paid_in_app]), [[1, false], [2, false], [3, true], [5, true]]);
   assert.equal(lines[0].service_price, 45);
