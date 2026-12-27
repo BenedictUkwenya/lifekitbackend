@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase'); // Using Admin to bypass RLS
 const authenticateToken = require('../middleware/authMiddleware');
+const { isBlockedBetween, BLOCKED } = require('../services/blocks');
 const { t, getUserLang } = require('../utils/translate');
 const { maskContacts } = require('../services/contactMask');
 const {
@@ -283,6 +284,7 @@ router.post('/message', authenticateToken, async (req, res) => {
 
     // 3. Determine Receiver
     const receiverId = (senderId === booking.client_id) ? booking.provider_id : booking.client_id;
+    if (await isBlockedBetween(senderId, receiverId)) return res.status(403).json(BLOCKED);
 
     // 4. Insert Message
     const { error: msgError } = await supabaseAdmin

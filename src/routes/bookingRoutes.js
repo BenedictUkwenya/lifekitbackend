@@ -3,6 +3,7 @@ const { afterResponse } = require('../utils/background');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const { isBlockedBetween, BLOCKED } = require('../services/blocks');
 const chatRoutes = require('./chatRoutes');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser, notifyUsers, notifyAdmins } = require('../services/notificationService');
@@ -228,6 +229,7 @@ router.post('/', authenticateToken, async (req, res) => {
     if (service.provider_id === clientId) {
       return res.status(400).json({ error: 'You cannot book your own service.', code: 'own_service' });
     }
+    if (await isBlockedBetween(clientId, service.provider_id)) return res.status(403).json(BLOCKED);
     // Drafts, hidden, rejected and suspended listings can't be booked by id.
     if (service.status !== 'active') {
       return res.status(409).json({ error: 'This service is not available right now.', code: 'service_unavailable' });

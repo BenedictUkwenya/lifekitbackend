@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const authenticateAdmin = require('../middleware/adminMiddleware');
-const authenticateToken = require('../middleware/authMiddleware'); // Ensure this is imported
+const authenticateToken = require('../middleware/authMiddleware');
+const { isBlockedBetween, BLOCKED } = require('../services/blocks'); // Ensure this is imported
 
 const { getSettings } = require('../config/settings');
 const { groupCreateLimit, newcomerTier, PLAN_HIDDEN, withNewcomerPlan } = require('../config/plans');
@@ -489,6 +490,10 @@ router.post('/posts/:id/comments', authenticateToken, async (req, res) => {
       }
       parentId = parent.parent_id || parent.id;
       parentAuthor = parent.user_id;
+    }
+    const { data: target } = await supabaseAdmin.from('posts').select('user_id').eq('id', id).maybeSingle();
+    if (await isBlockedBetween(userId, target?.user_id) || await isBlockedBetween(userId, parentAuthor)) {
+      return res.status(403).json(BLOCKED);
     }
 
     const { data, error } = await supabaseAdmin

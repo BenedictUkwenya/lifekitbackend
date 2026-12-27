@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
+const { isBlockedBetween, BLOCKED } = require('../services/blocks');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { t, getUserLang } = require('../utils/translate');
 const { notifyUser } = require('../services/notificationService');
@@ -192,6 +193,7 @@ router.post('/', authenticateToken, async (req, res) => {
   if (proposerId === target_user_id) {
     return res.status(400).json({ error: 'You cannot swap with yourself.' });
   }
+  if (await isBlockedBetween(proposerId, target_user_id)) return res.status(403).json(BLOCKED);
 
   try {
     // Older app versions send one scheduled_time: use it for both halves.

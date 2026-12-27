@@ -10,24 +10,12 @@ const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const { t, getUserLang } = require('../utils/translate');
 const { maskContacts } = require('../services/contactMask');
+const { isBlockedBetween, BLOCKED } = require('../services/blocks');
 
 router.use(authenticateToken);
 
 const PROFILE_FIELDS = 'id, full_name, profile_picture_url';
 const MAX_LENGTH = 2000;
-
-async function isBlockedBetween(a, b) {
-  try {
-    const { data } = await supabaseAdmin
-      .from('user_blocks')
-      .select('blocker_id')
-      .or(`and(blocker_id.eq.${a},blocked_id.eq.${b}),and(blocker_id.eq.${b},blocked_id.eq.${a})`)
-      .limit(1);
-    return (data || []).length > 0;
-  } catch {
-    return false; // fail open if the table isn't there
-  }
-}
 
 /** The thread, only for its customer or provider. */
 async function loadOwnEnquiry(id, userId) {
@@ -72,7 +60,7 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ error: 'This is your own listing.', code: 'own_listing' });
     }
     if (await isBlockedBetween(userId, service.provider_id)) {
-      return res.status(403).json({ error: 'You can’t message this person.', code: 'blocked' });
+      return res.status(403).json(BLOCKED);
     }
 
     const { data: existing } = await supabaseAdmin
@@ -198,7 +186,7 @@ router.post('/:id/messages', async (req, res) => {
     if (!enquiry) return res.status(404).json({ error: 'Conversation not found.' });
     const receiverId = enquiry.client_id === userId ? enquiry.provider_id : enquiry.client_id;
     if (await isBlockedBetween(userId, receiverId)) {
-      return res.status(403).json({ error: 'You can’t message this person.', code: 'blocked' });
+      return res.status(403).json(BLOCKED);
     }
 
     const { text: content, masked } = maskContacts(text);
