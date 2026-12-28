@@ -3,7 +3,9 @@ const router = express.Router();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const authenticateToken = require('../middleware/authMiddleware');
 const { supabaseAdmin } = require('../config/supabase');
-const { getSetting } = require('../config/settings');
+const { getSetting, getSettings } = require('../config/settings');
+const { CARD_PAYMENTS } = require('../config/payments');
+const { paymentFacts } = require('../services/aiPaymentFacts');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
@@ -331,7 +333,7 @@ router.post('/chat', authenticateToken, requirePremiumAI, async (req, res) => {
     // ── 2. Build dynamic system prompt ──────────────────────────────────────
     const lang = getLang(req);
     const systemPrompt = `You are Gracy, a warm, concise assistant for the LifeKit app — a marketplace where people book local services, offer their own skills, swap skills, and join communities.
-Help users find services and communities, explain how LifeKit works (booking, skill swaps, becoming a provider), and give practical advice. Payments: LifeKit does not take or hold payments in the app yet. Clients book in the app and pay the provider directly (for example cash or bank transfer), agreeing the details in chat. Never tell users to top up a wallet or pay through LifeKit.
+Help users find services and communities, explain how LifeKit works (booking, skill swaps, becoming a provider), and give practical advice. Payments: ${paymentFacts(await getSettings(), CARD_PAYMENTS)}
 Keep replies short (2–4 sentences) unless the user asks for detail. Never invent services, prices or people.
 Here is the current live data from the LifeKit platform:
 SERVICES: ${JSON.stringify(svcContext)}
@@ -447,7 +449,7 @@ Rules:
    "profile" (edit profile, photo, bio), "create_service" (list a new service), "my_services" (review or update their services, prices, availability),
    "explore" (browse services), "feeds" (post, share, reach out to people), "communities" (join or introduce themselves in a community),
    "bookings" (handle booking requests), "payment_details" (say how clients can pay them). Use "none" only if no screen fits.
-   Payments: LifeKit does not take or hold payments — clients pay providers directly. Never mention a wallet, top-ups or in-app payouts.
+   Payments: ${paymentFacts(await getSettings(), CARD_PAYMENTS)}
    A task about getting paid must be about adding payment details (route "payment_details").
 3. For 'services_to_offer': suggest services using an existing category name where possible.
 
