@@ -45,16 +45,15 @@ Use proper native grammar and phrasing. Do NOT translate JSON keys.`;
 }
 
 const SWAP_FALLBACK_MODELS = [
-  'gemini-flash-latest',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash',
+  'gemini-flash-latest',
 ];
 
 async function generateSwapAI(systemInstruction, userPrompt) {
   let lastError;
   for (const modelName of SWAP_FALLBACK_MODELS) {
     try {
-      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
+      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction }, { timeout: 12000 });
       const result = await model.generateContent(userPrompt);
       return result.response.text();
     } catch (err) {

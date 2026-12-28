@@ -88,12 +88,12 @@ async function requirePremiumAI(req, res, next) {
   }
 }
 
-// Fallback model cascade — tried in order until one succeeds
+// Fallback model cascade — tried in order until one succeeds. The lite model
+// goes first: the full one is often overloaded and hangs until the timeout.
 const FALLBACK_MODELS = [
-  'gemini-flash-latest',
   'gemini-flash-lite-latest',
-  'gemini-2.5-flash',
   'gemini-3.1-flash-lite-preview',
+  'gemini-flash-latest',
 ];
 
 const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants to create a service. Based on their prompt, generate a professional title, a matching category (from: Activity Partners, Baby sitters, Cleaning Services, Communication & Language, Electrical, Event & Lifestyle, Fitness & Wellness, Grocery Shoppers & Runners, Hairdressing / Braiding / Barbers, Handyman & Appliance Repairs, Lashes & Brows, Makeup Artists, Nail Techs, Personal Chef, Pet Sitters, Photography & Videography, Plumbing, Relocation Service, Tech & Digital Help, Tour guide, Transportation & Moving, Tutoring & Academic Support), a suggested hourly price in Georgian lari (GEL, a realistic Tbilisi market rate), and a short professional description. You MUST return ONLY valid JSON in this exact format:
