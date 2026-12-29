@@ -151,7 +151,7 @@ function planCatalog(settings) {
       plan('plus', settings.plan_lifekit_plus_monthly, {
         groups_created: null,
         gracy_daily_limit: null,
-        features: ['gracy_unlimited', 'settling_plan', 'unlimited_groups', 'early_events'],
+        features: ['gracy_unlimited', 'unlimited_groups'],
       }),
     ],
     helper: [
@@ -162,12 +162,12 @@ function planCatalog(settings) {
       plan('plus', settings.plan_helper_plus_monthly, {
         listings: settings.helper_plus_listings,
         popular: true,
-        features: ['booking_insights', 'gracy_listings'],
+        features: ['gracy_listings'],
       }),
       plan('pro', settings.plan_helper_pro_monthly, {
         listings: null,
         includes_lifekit_plus: true,
-        features: ['featured_spot', 'early_tools', 'lifekit_plus_included'],
+        features: ['featured_spot', 'lifekit_plus_included'],
       }),
     ],
     always_free: ['verification', 'reviews', 'fair_price_checks'],
