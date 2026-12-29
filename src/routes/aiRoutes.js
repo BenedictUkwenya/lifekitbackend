@@ -5,6 +5,7 @@ const authenticateToken = require('../middleware/authMiddleware');
 const { supabaseAdmin } = require('../config/supabase');
 const { getSetting, getSettings } = require('../config/settings');
 const { CARD_PAYMENTS } = require('../config/payments');
+const { hasGracy, hasGracyListings, hasProTools } = require('../config/plans');
 const { paymentFacts } = require('../services/aiPaymentFacts');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
@@ -54,14 +55,14 @@ DO NOT translate JSON keys or enum/category values — keep those exactly as spe
 Use proper ${name} grammar, punctuation, and native phrasing. Do not mix languages inside the same sentence.`;
 }
 
-// ── Middleware: Premium AI gate ─────────────────────────────────────────────
-// Allows: pro, business, OR any tier with an active trial_end_date.
-// Must run after authenticateToken.
-async function requirePremiumAI(req, res, next) {
+// ── Middleware: plan gate ───────────────────────────────────────────────────
+// Each AI feature opens for the plans that sell it (see planCatalog in
+// config/plans.js). Must run after authenticateToken.
+const requirePlan = (allowed) => async (req, res, next) => {
   try {
     const { data: profile, error } = await supabaseAdmin
       .from('profiles')
-      .select('subscription_tier, trial_end_date')
+      .select('subscription_tier, subscription_expiry, newcomer_tier, newcomer_expiry, trial_end_date')
       .eq('id', req.user.id)
       .single();
 
@@ -72,23 +73,20 @@ async function requirePremiumAI(req, res, next) {
       });
     }
 
-    const tier = (profile.subscription_tier || '').toLowerCase();
-    const isTrialActive =
-      profile.trial_end_date && new Date(profile.trial_end_date) > new Date();
-
-    if (tier === 'pro' || tier === 'business' || isTrialActive) {
-      return next();
-    }
+    if (allowed(profile)) return next();
 
     return res.status(403).json({
-      error: 'AI features require a Pro or Business subscription.',
+      error: 'This feature is not included in your current plan.',
       requires_upgrade: true,
     });
   } catch (err) {
-    console.error('requirePremiumAI error:', err);
+    console.error('requirePlan error:', err);
     return res.status(500).json({ error: 'Failed to verify subscription.' });
   }
-}
+};
+const requireGracy = requirePlan(hasGracy);
+const requireGracyListings = requirePlan(hasGracyListings);
+const requireProTools = requirePlan(hasProTools);
 
 // Fallback model cascade — tried in order until one succeeds. The lite model
 // goes first: the full one is often overloaded and hangs until the timeout.
@@ -108,8 +106,8 @@ const SYSTEM_PROMPT = `You are an AI assistant for the LifeKit app. A user wants
 Do not include any explanation, markdown, or extra text outside the JSON object.`;
 
 // POST /ai/generate-service
-// Protected: requires Pro or Business subscription
-router.post('/generate-service', authenticateToken, requirePremiumAI, async (req, res) => {
+// Protected: Helper Plus and up
+router.post('/generate-service', authenticateToken, requireGracyListings, async (req, res) => {
   const { prompt } = req.body;
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -275,7 +273,7 @@ function validateItems(items, lookup, build) {
 // ── POST /ai/chat ──────────────────────────────────────────────────────────
 // Module 2.1 — LifeKit AI Assistant (core chat engine)
 // Body: { message: string, history?: Array<{ role: 'user'|'model', text: string }> }
-router.post('/chat', authenticateToken, requirePremiumAI, async (req, res) => {
+router.post('/chat', authenticateToken, requireGracy, async (req, res) => {
   const { message, history } = req.body;
 
   if (!message || typeof message !== 'string' || message.trim().length === 0) {
@@ -584,7 +582,7 @@ Do not include any explanation, markdown, or extra text outside the JSON object.
 // ── GET /ai/opportunities ──────────────────────────────────────────────────
 // Module 2.3 — AI Opportunity Engine
 // Returns AI-identified market gaps based on the user's skills vs. platform trends.
-router.get('/opportunities', authenticateToken, requirePremiumAI, async (req, res) => {
+router.get('/opportunities', authenticateToken, requireProTools, async (req, res) => {
   const userId = req.user.id; // set by authenticateToken middleware
 
   try {
@@ -673,7 +671,7 @@ ${languageInstruction(lang)}`;
 // ── GET /ai/discovery ──────────────────────────────────────────────────────
 // Module 2.5 & 2.6 — Daily Discovery & Personalised Recommendations
 // Returns 3 AI-curated items (event, service, or community) tailored to the user.
-router.get('/discovery', authenticateToken, requirePremiumAI, async (req, res) => {
+router.get('/discovery', authenticateToken, requireGracy, async (req, res) => {
   const userId = req.user.id;
 
   try {
@@ -894,7 +892,7 @@ ${languageInstruction(lang)}`;
 // AI Bi-directional Skill Swap Matcher
 // Body: { my_service_id, target_category_id }
 // Returns candidates ranked by AI with a match_reason and match_score (0-100)
-router.post('/skill-swap-matches', authenticateToken, requirePremiumAI, async (req, res) => {
+router.post('/skill-swap-matches', authenticateToken, requireGracy, async (req, res) => {
   const userId = req.user.id;
   const { my_service_id, target_category_id } = req.body;
 
@@ -996,7 +994,7 @@ Rank all candidates from most to least suitable for a skill swap.`;
 // ── POST /ai/generate-swap-proposal ──────────────────────────────────────
 // AI Swap Proposal Generator — Pro/Business only
 // Body: { my_service_title, target_service_title, target_user_name }
-router.post('/generate-swap-proposal', authenticateToken, requirePremiumAI, async (req, res) => {
+router.post('/generate-swap-proposal', authenticateToken, requireGracy, async (req, res) => {
   const { my_service_title, target_service_title, target_user_name } = req.body;
 
   if (

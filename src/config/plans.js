@@ -36,6 +36,22 @@ function newcomerTier(profile, now = new Date()) {
   return own === 'plus' && live ? 'plus' : 'free';
 }
 
+/** Gracy the assistant (chat, discovery, skill swaps): LifeKit Plus, Helper
+ *  Pro (includes it) or a running trial. */
+function hasGracy(profile, now = new Date()) {
+  return newcomerTier(profile, now) === 'plus' || isTrialActive(profile, now);
+}
+
+/** Gracy writing listings and suggesting prices: Helper Plus and up, or a trial. */
+function hasGracyListings(profile, now = new Date()) {
+  return helperTier(profile, now) !== 'free' || isTrialActive(profile, now);
+}
+
+/** Helper Pro's extras, or a trial. */
+function hasProTools(profile, now = new Date()) {
+  return helperTier(profile, now) === 'pro' || isTrialActive(profile, now);
+}
+
 /** Adds newcomer_tier/newcomer_expiry to [profile] when the columns exist
  *  (migrations/20261205_store_billing.sql); harmless before that. */
 async function withNewcomerPlan(client, profile, userId) {
@@ -160,6 +176,9 @@ function planCatalog(settings) {
 
 module.exports = {
   withNewcomerPlan,
+  hasGracy,
+  hasGracyListings,
+  hasProTools,
   helperTier,
   newcomerTier,
   isTrialActive,
