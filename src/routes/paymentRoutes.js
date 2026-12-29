@@ -11,6 +11,9 @@ const flitt = require('../services/flitt');
 const { applyFlittOrder, syncCheckout } = require('../services/cardCheckout');
 const { isPlanOrder, applyPlanOrder } = require('../services/planCheckout');
 
+const WEB_URL = process.env.APP_WEB_URL || 'https://www.lifekithub.com';
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 // Flitt posts JSON; some setups post a form. Accept both.
 router.use(express.urlencoded({ extended: false }));
 
@@ -31,7 +34,11 @@ router.post('/flitt/callback', async (req, res) => {
   }
 });
 
+// Mounted in index.js, before the CORS check.
 const returnPage = (req, res) => {
+  // Website plan purchases go back to the plans page, which checks the payment.
+  const plan = String(req.query?.plan || '');
+  if (UUID.test(plan)) return res.redirect(303, `${WEB_URL}/plans?checkout=${plan}`);
   const ok = (req.body?.order_status || req.query?.order_status) !== 'declined';
   res.set('Content-Type', 'text/html; charset=utf-8').send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -43,8 +50,6 @@ const returnPage = (req, res) => {
 <p>${ok ? 'You can close this page and go back to LifeKit.' : 'No money was taken. Go back to LifeKit to try again.'}</p>
 </div></body></html>`);
 };
-router.get('/flitt/return', returnPage);
-router.post('/flitt/return', returnPage);
 
 router.get('/checkouts/:id', authenticateToken, async (req, res) => {
   try {
@@ -69,3 +74,4 @@ router.get('/checkouts/:id', authenticateToken, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.returnPage = returnPage;

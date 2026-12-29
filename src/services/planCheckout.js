@@ -81,7 +81,9 @@ async function startPlanCheckout({ userId, email, side, tier, period, lang }) {
       lang,
       preauth: false,
       lifetimeSeconds: 3600,
-      responseUrl: `${WEB_URL}/plans?checkout=${id}`,
+      // Flitt returns with a form POST, which the static website refuses (405),
+      // so the browser goes through our return page, which redirects to /plans.
+      responseUrl: `${flitt.publicUrl()}/payments/flitt/return?plan=${id}`,
     });
     return { id, checkout_url: res.checkout_url, amount, expires_at: expiresAt };
   } catch (e) {

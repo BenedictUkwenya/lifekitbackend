@@ -38,6 +38,8 @@ const planRoutes = require('./src/routes/planRoutes');
 // ...
 
 
+const paymentRoutes = require('./src/routes/paymentRoutes');
+
 const app = express();
 // Behind Vercel's proxy: use X-Forwarded-For for the client IP (rate limits).
 app.set('trust proxy', 1);
@@ -51,6 +53,11 @@ const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:5174'
 ];
+
+// Flitt sends the customer's browser back here with a cross-site form POST, whose
+// Origin (pay.flitt.com, a bank's 3-D Secure page or "null") can't be listed below.
+// It is a static page that reads no account data, so it goes before the CORS check.
+app.all('/payments/flitt/return', express.urlencoded({ extended: false }), paymentRoutes.returnPage);
 
 app.use(cors({
   origin: function (origin, callback) {
@@ -117,7 +124,7 @@ app.use('/waitlist', formLimiter, waitlistRoutes); // website waitlist + its opt
 app.use('/website', formLimiter, require('./src/routes/websiteRoutes')); // website forms: provider interest, contact, service/city requests
 app.use('/public', publicRoutes); // crawlable services directory (proxied by the website)
 app.use('/payment-details', paymentDetailsRoutes); // how providers accept direct payment
-app.use('/payments', require('./src/routes/paymentRoutes')); // Flitt card payments: callback, return page, checkout status
+app.use('/payments', paymentRoutes); // Flitt card payments: callback, return page, checkout status
 app.use('/settings', settingsRoutes); // business numbers, changeable without a release
 app.use('/plans', planRoutes); // public plan catalog (app + website)
 
