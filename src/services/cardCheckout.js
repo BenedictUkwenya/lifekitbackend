@@ -54,7 +54,7 @@ async function checkLimits(amount, settings) {
  * Creates the Flitt order for a booking that has passed every other check.
  * @returns {{ id, checkout_url, amount, expires_at } | { status, error }}
  */
-async function startCardCheckout({ row, clientId, serviceTitle, lang }) {
+async function startCardCheckout({ row, clientId, serviceTitle, lang, web = false }) {
   const settings = await getSettings();
   // Only LifeKit's booking fee goes through the card; the provider is paid directly.
   const amount = roundTetri(cardAmount(row));
@@ -82,6 +82,8 @@ async function startCardCheckout({ row, clientId, serviceTitle, lang }) {
       lang: langOf(lang),
       lifetimeSeconds: CHECKOUT_LIFETIME_SECONDS,
       merchantData: id,
+      // Website bookings go back to the receipt page; the app closes its own page.
+      ...(web && { responseUrl: `${flitt.publicUrl()}/payments/flitt/return?booking=${id}` }),
     });
     await supabaseAdmin.from('card_checkouts').update({ checkout_url: order.checkout_url }).eq('id', id);
     return { id, checkout_url: order.checkout_url, amount, expires_at: expiresAt };

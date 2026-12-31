@@ -39,6 +39,9 @@ const returnPage = (req, res) => {
   // Website plan purchases go back to the plans page, which checks the payment.
   const plan = String(req.query?.plan || '');
   if (UUID.test(plan)) return res.redirect(303, `${WEB_URL}/plans?checkout=${plan}`);
+  // Website bookings go to their receipt, which checks the payment itself.
+  const booking = String(req.query?.booking || '');
+  if (UUID.test(booking)) return res.redirect(303, `${WEB_URL}/book/done?checkout=${booking}`);
   const ok = (req.body?.order_status || req.query?.order_status) !== 'declined';
   res.set('Content-Type', 'text/html; charset=utf-8').send(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

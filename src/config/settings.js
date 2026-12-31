@@ -84,6 +84,11 @@ const DEFAULTS = {
   provider_flag_max_rating: { value: 3.5, type: 'number', min: 0, max: 5, label: 'Flag provider below rating' },
   provider_flag_report_count: { value: 3, type: 'number', min: 1, label: 'Flag provider at report count' },
 
+  // Booking on lifekithub.com/book. While off, only the demo provider's services
+  // can be booked there (for Flitt's review), so test payments never reach real providers.
+  web_booking_enabled: { value: false, type: 'boolean', label: 'Customers can book any priced service on the website (off = demo provider only)' },
+  web_booking_demo_provider: { value: '100b8ceb-4efb-44b6-8fc3-cb07e9593a30', type: 'string', label: 'Demo provider whose services can always be booked on the website (user id)' },
+
   // Decided 12 Dec 2026: phone by SMS is required, but only once Didit is Live
   // (no SMS arrives in Sandbox and nobody could book). Flip to true then.
   phone_verification_required: { value: false, type: 'boolean', label: 'Phone number must be confirmed by SMS code (needs Didit live)' },

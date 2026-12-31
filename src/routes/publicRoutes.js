@@ -8,6 +8,7 @@ const express = require('express');
 const router = express.Router();
 const { supabaseAdmin } = require('../config/supabase');
 const { getSettings } = require('../config/settings');
+const { CARD_PAYMENTS } = require('../config/payments');
 
 const SITE = 'https://www.lifekithub.com';
 const APP_STORE = `${SITE}/#get-app`; // switch to the App Store link once the app is live
@@ -21,6 +22,7 @@ const COMPANY = {
   email: 'hello@lifekithub.com',
 };
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || 'A LifeKit provider';
@@ -45,6 +47,12 @@ const feeOf = (settings) => ({
   pct: Number(settings.service_fee_percent) || 0,
   min: Number(settings.service_fee_min_gel) || 0,
 });
+
+/** Can this service be booked and paid for on the website? */
+const webBookable = (svc, settings) =>
+  CARD_PAYMENTS && Number(svc.price) > 0 && (svc.currency || 'GEL').toUpperCase() === 'GEL' &&
+  (settings.web_booking_enabled === true || svc.provider_id === settings.web_booking_demo_provider);
+const firstImage = (svc) => (Array.isArray(svc.image_urls) ? svc.image_urls : []).find((u) => /^https:\/\//.test(u)) || null;
 const gel = (n) => `${n % 1 ? n.toFixed(2) : n} ₾`;
 const feeText = (svc, { pct, min }) => {
   const p = Number(svc.price);
@@ -57,7 +65,7 @@ async function loadDirectory() {
   const [{ data: services, error }, { data: cats }] = await Promise.all([
     supabaseAdmin
       .from('services')
-      .select('id, title, description, price, currency, pricing_type, location_text, is_skill_swap_available, average_rating, total_reviews, category_id, created_at, profiles!provider_id (full_name, status)')
+      .select('id, provider_id, image_urls, title, description, price, currency, pricing_type, location_text, is_skill_swap_available, average_rating, total_reviews, category_id, created_at, profiles!provider_id (full_name, status)')
       .eq('status', 'active')
       .order('created_at', { ascending: false })
       .limit(500),
@@ -139,11 +147,59 @@ router.get('/services.json', async (req, res) => {
         rating: Number(s.total_reviews) > 0 ? Number(s.average_rating) : null,
         reviews: Number(s.total_reviews) || 0,
         provider_first_name: firstName(s.profiles?.full_name),
+        image: firstImage(s),
+        bookable: webBookable(s, settings),
       })),
     });
   } catch (e) {
     console.error('Public services json error:', e.message);
     res.status(500).json({ error: 'Directory unavailable' });
+  }
+});
+
+// GET /public/book/:id — what the website's booking page needs for one service.
+router.get('/book/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!UUID.test(id)) return res.status(404).json({ error: 'Service not found.' });
+  try {
+    const [{ data: svc, error }, settings] = await Promise.all([
+      supabaseAdmin.from('services')
+        .select('id, provider_id, title, description, price, currency, pricing_type, service_options, location_text, image_urls, average_rating, total_reviews, status, profiles!provider_id (full_name, status)')
+        .eq('id', id).maybeSingle(),
+      getSettings(),
+    ]);
+    if (error) throw error;
+    if (!svc || svc.status !== 'active' || svc.profiles?.status === 'deleted' || !webBookable(svc, settings)) {
+      return res.status(404).json({ error: 'This service can only be booked in the app.', code: 'not_bookable' });
+    }
+    const { data: accepts } = await supabaseAdmin.from('payment_details')
+      .select('accepts_cash, accepts_transfer').eq('user_id', svc.provider_id).maybeSingle();
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      id: svc.id,
+      provider_id: svc.provider_id, // for the public busy-times calendar
+      provider_first_name: firstName(svc.profiles?.full_name),
+      title: svc.title,
+      description: String(svc.description || ''),
+      price: Number(svc.price),
+      hourly: svc.pricing_type === 'hourly',
+      options: (Array.isArray(svc.service_options) ? svc.service_options : [])
+        .filter((o) => Number(o?.price) > 0).map((o) => ({ name: o.name, price: Number(o.price), note: o.note || null })),
+      location: svc.location_text || null,
+      images: (Array.isArray(svc.image_urls) ? svc.image_urls : []).filter((u) => /^https:\/\//.test(u)).slice(0, 5),
+      rating: Number(svc.total_reviews) > 0 ? Number(svc.average_rating) : null,
+      reviews: Number(svc.total_reviews) || 0,
+      // Same rule as POST /bookings: a provider who hasn't chosen takes cash.
+      methods: [(!accepts || accepts.accepts_cash) && 'cash', accepts?.accepts_transfer && 'transfer'].filter(Boolean),
+      fee_percent: feeOf(settings).pct,
+      fee_min_gel: feeOf(settings).min,
+      bank_fee_percent: Number(settings.bank_fee_percent) || 0,
+      horizon_days: settings.booking_horizon_days,
+      free_cancellation_hours: settings.free_cancellation_hours,
+    });
+  } catch (e) {
+    console.error('Public booking service error:', e.message);
+    res.status(500).json({ error: 'Could not load this service.' });
   }
 });
 
@@ -163,7 +219,8 @@ router.get('/services', async (req, res) => {
           <p class="price"><b>${esc(priceText(s))}</b> <span>${esc(feeText(s, fee))}</span></p>
           <p class="meta">${esc([s.subcategory, s.location_text, s.is_skill_swap_available && 'Open to skill swap', Number(s.total_reviews) > 0 && `★ ${Number(s.average_rating).toFixed(1)} (${Number(s.total_reviews)} reviews)`].filter(Boolean).join(' · '))}</p>
           <p>${esc(excerpt(s.description))}</p>
-          <p class="by">Offered by ${esc(firstName(s.profiles?.full_name))} on LifeKit</p>
+          <p class="by">Offered by ${esc(firstName(s.profiles?.full_name))} on LifeKit</p>${webBookable(s, settings) ? `
+          <p><a class="book" href="${SITE}/book/${esc(s.id)}">Book online</a></p>` : ''}
         </li>`)
         .join('')}
       </ul>
@@ -200,6 +257,10 @@ router.get('/services', async (req, res) => {
   .meta,.by{color:var(--muted);font-size:.9rem;margin:2px 0}
   .price{margin:2px 0}
   .price span{color:var(--muted);font-size:.9rem}
+  li{transition:transform .25s,box-shadow .25s}
+  li:hover{transform:translateY(-2px);box-shadow:0 10px 26px rgba(80,25,40,.08)}
+  .book{display:inline-block;margin-top:6px;padding:10px 20px;border-radius:999px;background:var(--brand);color:#fff;font-weight:600;text-decoration:none}
+  .book:hover{background:#6f1d2e}
   .fee{background:#fff;border:1px solid var(--line);border-left:4px solid var(--brand);border-radius:14px;padding:14px 18px;margin:20px 0 0}
   footer{padding:40px 16px;color:var(--muted);font-size:.9rem}
   address{font-style:normal;border-top:1px solid var(--line);margin-top:20px;padding-top:20px}
@@ -211,7 +272,8 @@ router.get('/services', async (req, res) => {
   <p><a href="${SITE}/">LifeKit</a></p>
   <h1>Local services on LifeKit</h1>
   <p>LifeKit is an app for finding and booking local services, joining communities and discovering places in Georgia. These are the ${list.length} services currently offered by providers on LifeKit. To book, chat with a provider or propose a skill swap, use the <a href="${APP_STORE}">LifeKit app</a>.</p>${fee.pct > 0 ? `
-  <p class="fee"><b>Prices are in Georgian lari (GEL, ₾).</b> You pay the service price directly to the provider. LifeKit adds a <b>${fee.pct}% booking fee</b>${fee.min > 0 ? ` (at least ${gel(fee.min)})` : ''}, paid by card, Apple Pay or Google Pay and shown before you pay. <a href="${SITE}/prices">How prices work</a></p>` : ''}
+  <p class="fee"><b>Prices are in Georgian lari (GEL, ₾).</b> You pay the service price directly to the provider. LifeKit adds a <b>${fee.pct}% booking fee</b>${fee.min > 0 ? ` (at least ${gel(fee.min)})` : ''}, paid by card, Apple Pay or Google Pay and shown before you pay. <a href="${SITE}/prices">How prices work</a></p>` : ''}${list.some((s) => webBookable(s, settings)) ? `
+  <p><a class="book" href="${SITE}/book">Book a service online</a></p>` : ''}
 </header>
 <main>${sections || '<p>No services are listed right now.</p>'}
 </main>

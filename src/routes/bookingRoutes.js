@@ -376,7 +376,7 @@ router.post('/', authenticateToken, async (req, res) => {
     // Card: the booking is created only once Flitt confirms the hold
     // (routes/paymentRoutes.js), so providers never see unpaid requests.
     if (payByCard) {
-      const checkout = await startCardCheckout({ row, clientId, serviceTitle: service.title, lang: req.headers['accept-language'] });
+      const checkout = await startCardCheckout({ row, clientId, serviceTitle: service.title, lang: req.headers['accept-language'], web: req.body.web === true });
       if (checkout.error) return res.status(checkout.status).json(checkout.error);
       return res.status(201).json({ message: 'Complete the payment to send your booking.', payment_required: true, checkout });
     }
