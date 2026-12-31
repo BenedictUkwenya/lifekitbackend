@@ -12,6 +12,15 @@ const { getSettings } = require('../config/settings');
 const SITE = 'https://www.lifekithub.com';
 const APP_STORE = `${SITE}/#get-app`; // switch to the App Store link once the app is live
 
+// Same details as COMPANY + the footer address in provider-web (the bank compares them).
+const COMPANY = {
+  name: 'Rosclan LLC',
+  idCode: '400486755',
+  address: 'Georgia, Tbilisi, Gldani district, Niko Ketskhoveli str, N16, entrance N1, floor 10, apt. N58',
+  phone: '+995 574 007 342',
+  email: 'hello@lifekithub.com',
+};
+
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || 'A LifeKit provider';
@@ -29,6 +38,19 @@ const priceText = (svc) => {
   if (cur === 'GEL') return `${amount} ₾${hourly}`;
   const sym = { USD: '$', EUR: '€' }[cur] || `${cur} `;
   return `${sym}${amount}${hourly}`;
+};
+
+// LifeKit's booking fee, from settings: { pct, min } and the line under a price.
+const feeOf = (settings) => ({
+  pct: Number(settings.service_fee_percent) || 0,
+  min: Number(settings.service_fee_min_gel) || 0,
+});
+const gel = (n) => `${n % 1 ? n.toFixed(2) : n} ₾`;
+const feeText = (svc, { pct, min }) => {
+  const p = Number(svc.price);
+  if (!(p > 0) || !(pct > 0 || min > 0) || (svc.currency || 'GEL').toUpperCase() !== 'GEL') return '';
+  if (svc.pricing_type === 'hourly') return `+ ${pct}% booking fee`;
+  return `+ ${gel(Math.max(min, Math.round(p * pct) / 100))} booking fee`;
 };
 
 async function loadDirectory() {
@@ -101,8 +123,8 @@ router.get('/services.json', async (req, res) => {
       source: `${SITE}/services`,
       updated_at: new Date().toISOString(),
       // The customer's LifeKit booking fee (paid by card); the service price is paid to the provider.
-      booking_fee_percent: Number(settings.service_fee_percent) || 0,
-      booking_fee_min_gel: Number(settings.service_fee_min_gel) || 0,
+      booking_fee_percent: feeOf(settings).pct,
+      booking_fee_min_gel: feeOf(settings).min,
       services: list.map((s) => ({
         id: s.id,
         title: s.title,
@@ -127,7 +149,8 @@ router.get('/services.json', async (req, res) => {
 
 router.get('/services', async (req, res) => {
   try {
-    const { list, groups } = await loadDirectory();
+    const [{ list, groups }, settings] = await Promise.all([loadDirectory(), getSettings()]);
+    const fee = feeOf(settings);
     const updated = new Date().toISOString().slice(0, 10);
     const sections = groups
       .map(([cat, items]) => `
@@ -137,7 +160,8 @@ router.get('/services', async (req, res) => {
         .map((s) => `
         <li id="${esc(s.id)}">
           <h3>${esc(s.title)}</h3>
-          <p class="meta">${esc(priceText(s))}${s.subcategory ? ` · ${esc(s.subcategory)}` : ''}${s.location_text ? ` · ${esc(s.location_text)}` : ''}${s.is_skill_swap_available ? ' · Open to skill swap' : ''}${Number(s.total_reviews) > 0 ? ` · ★ ${Number(s.average_rating).toFixed(1)} (${Number(s.total_reviews)} reviews)` : ''}</p>
+          <p class="price"><b>${esc(priceText(s))}</b> <span>${esc(feeText(s, fee))}</span></p>
+          <p class="meta">${esc([s.subcategory, s.location_text, s.is_skill_swap_available && 'Open to skill swap', Number(s.total_reviews) > 0 && `★ ${Number(s.average_rating).toFixed(1)} (${Number(s.total_reviews)} reviews)`].filter(Boolean).join(' · '))}</p>
           <p>${esc(excerpt(s.description))}</p>
           <p class="by">Offered by ${esc(firstName(s.profiles?.full_name))} on LifeKit</p>
         </li>`)
@@ -174,19 +198,31 @@ router.get('/services', async (req, res) => {
   li{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 18px;margin:12px 0}
   h3{margin:0 0 4px;font-size:1.1rem}
   .meta,.by{color:var(--muted);font-size:.9rem;margin:2px 0}
+  .price{margin:2px 0}
+  .price span{color:var(--muted);font-size:.9rem}
+  .fee{background:#fff;border:1px solid var(--line);border-left:4px solid var(--brand);border-radius:14px;padding:14px 18px;margin:20px 0 0}
   footer{padding:40px 16px;color:var(--muted);font-size:.9rem}
+  address{font-style:normal;border-top:1px solid var(--line);margin-top:20px;padding-top:20px}
+  address b{color:var(--ink)}
 </style>
 </head>
 <body>
 <header>
   <p><a href="${SITE}/">LifeKit</a></p>
   <h1>Local services on LifeKit</h1>
-  <p>LifeKit is an app for finding and booking local services, joining communities and discovering places in Georgia. These are the ${list.length} services currently offered by providers on LifeKit. To book, chat with a provider or propose a skill swap, use the <a href="${APP_STORE}">LifeKit app</a>.</p>
+  <p>LifeKit is an app for finding and booking local services, joining communities and discovering places in Georgia. These are the ${list.length} services currently offered by providers on LifeKit. To book, chat with a provider or propose a skill swap, use the <a href="${APP_STORE}">LifeKit app</a>.</p>${fee.pct > 0 ? `
+  <p class="fee"><b>Prices are in Georgian lari (GEL, ₾).</b> You pay the service price directly to the provider. LifeKit adds a <b>${fee.pct}% booking fee</b>${fee.min > 0 ? ` (at least ${gel(fee.min)})` : ''}, paid by card, Apple Pay or Google Pay and shown before you pay. <a href="${SITE}/prices">How prices work</a></p>` : ''}
 </header>
 <main>${sections || '<p>No services are listed right now.</p>'}
 </main>
 <footer>
   <p>Updated ${updated}. Prices are set by providers. Machine-readable version: <a href="${SITE}/services.json">services.json</a>. Want to offer a service? <a href="${SITE}/providers">Join LifeKit as a provider</a>.</p>
+  <address>
+    <b>${COMPANY.name}</b> · ID code ${COMPANY.idCode}<br>
+    ${COMPANY.address}<br>
+    <a href="tel:${COMPANY.phone.replace(/ /g, '')}">${COMPANY.phone}</a> · <a href="mailto:${COMPANY.email}">${COMPANY.email}</a><br>
+    <a href="${SITE}/terms">Terms of Service</a> · <a href="${SITE}/privacy">Privacy Policy</a> · <a href="${SITE}/contact">Contact</a>
+  </address>
 </footer>
 </body>
 </html>`);
