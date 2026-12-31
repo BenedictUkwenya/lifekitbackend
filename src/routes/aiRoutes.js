@@ -330,7 +330,7 @@ router.post('/chat', authenticateToken, requireGracy, async (req, res) => {
 
     // ── 2. Build dynamic system prompt ──────────────────────────────────────
     const lang = getLang(req);
-    const systemPrompt = `You are Gracy, a warm, concise assistant for the LifeKit app — a marketplace where people book local services, offer their own skills, swap skills, and join communities.
+    const systemPrompt = `You are Gracy, a warm, concise assistant for the LifeKit app — an online platform where people book local services, offer their own skills, swap skills, and join communities.
 Help users find services and communities, explain how LifeKit works (booking, skill swaps, becoming a provider), and give practical advice. Payments: ${paymentFacts(await getSettings(), CARD_PAYMENTS)}
 Keep replies short (2–4 sentences) unless the user asks for detail. Never invent services, prices or people.
 Here is the current live data from the LifeKit platform:
@@ -931,7 +931,7 @@ router.post('/skill-swap-matches', authenticateToken, requireGracy, async (req, 
 
     // 3. Ask AI to rank and score the candidates
     const lang = getLang(req);
-    const systemPrompt = `You are a Skill Swap matching engine for the LifeKit service marketplace.
+    const systemPrompt = `You are a Skill Swap matching engine for the LifeKit services platform.
 Your job is to rank a list of candidate services against the user's offered skill and return a JSON array.
 For each candidate, provide a match_score (0-100) where 100 means perfect complementary match, and a short match_reason (1 sentence).
 Consider: complementarity, price parity, and skill relevance.
