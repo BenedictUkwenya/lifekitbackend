@@ -20,7 +20,7 @@ const { startOfMonth, startOfWeek, startOfYear, subMonths, format } = require('d
 const { translateText, translateFields } = require('../utils/autoTranslate');
 const { getAccountChecks } = require('../services/accountChecks');
 const { t, getUserLang } = require('../utils/translate');
-const { notifyUsers } = require('../services/notificationService');
+const { notifyUser, notifyUserKey, notifyUsers } = require('../services/notificationService');
 const { namesMatch, formatIban, certificateState, bulkTransferCsv } = require('../services/compliance');
 const {
   buildDailyPayouts, markBatchSent, releaseHeldPayouts, restoreCertificateListings, submitBatchToBank, checkBankPayouts, retryPayout,
@@ -1179,14 +1179,11 @@ router.post('/verifications/:userId/decision', async (req, res) => {
     if (error) throw error;
     if (!updated) return res.status(404).json({ error: 'Provider not found.' });
 
-    await supabaseAdmin.from('notifications').insert({
-      user_id: userId,
-      title: decision === 'approve' ? 'You are verified 🎉' : 'Verification needs changes',
-      message: decision === 'approve'
-        ? 'Your provider account is approved. You can now publish your services.'
-        : `Your verification was not approved: ${reason}`,
+    await notifyUserKey({
+      userId,
+      key: decision === 'approve' ? 'providerApproved' : 'providerRejected',
+      vars: { reason },
       type: 'provider_verification',
-      is_read: false,
     });
     res.json({ ok: true, status: decision === 'approve' ? 'approved' : 'rejected' });
   } catch (error) {
@@ -1206,10 +1203,15 @@ router.post('/identity/:id/decision', async (req, res) => {
       .update({ status: decision === 'approve' ? 'approved' : 'rejected', decided_at: new Date().toISOString(), updated_at: new Date().toISOString() })
       .eq('id', req.params.id)
       .in('status', ['review', 'pending'])
-      .select('id, status').maybeSingle();
+      .select('id, status, user_id').maybeSingle();
     if (error) throw error;
     if (!data) return res.status(409).json({ error: 'This identity check is already decided.' });
-    res.json({ ok: true, ...data });
+    await notifyUserKey({
+      userId: data.user_id,
+      key: data.status === 'approved' ? 'identityApproved' : 'identityRejected',
+      type: 'identity_check',
+    });
+    res.json({ ok: true, id: data.id, status: data.status });
   } catch (error) {
     console.error('Identity decision error:', error.message);
     res.status(500).json({ error: error.message });
@@ -1226,11 +1228,10 @@ async function docUrl(path, seconds = 600) {
   return data?.signedUrl || null;
 }
 
+/** In-app + email (push follows from the notifications row). */
 async function notify(userId, title, message, type, referenceId = null) {
   try {
-    await supabaseAdmin.from('notifications').insert({
-      user_id: userId, title, message, type, reference_id: referenceId, is_read: false,
-    });
+    await notifyUser({ userId, title, message, type, referenceId });
   } catch (e) {
     console.warn('Admin notify failed:', e.message);
   }

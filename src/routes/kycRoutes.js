@@ -10,10 +10,13 @@ const express = require('express');
 const { supabaseAdmin } = require('../config/supabase');
 const authenticateToken = require('../middleware/authMiddleware');
 const didit = require('../services/didit');
+const { notifyUserKey } = require('../services/notificationService');
 
 const router = express.Router();
 const TABLE = 'identity_verifications';
 const FINAL = ['approved', 'rejected'];
+
+const NOTICE = { approved: 'identityApproved', review: 'identityReview', rejected: 'identityRejected' };
 
 /** What the app is allowed to see about its own verification. */
 function publicView(row) {
@@ -51,8 +54,16 @@ async function applyResult(sessionId, diditStatus, decision) {
   if (FINAL.includes(status) || status === 'review') update.decided_at = row.decided_at || new Date().toISOString();
 
   const { data: saved, error } = await supabaseAdmin
-    .from(TABLE).update(update).eq('id', row.id).select('*').maybeSingle();
+    .from(TABLE).update(update).eq('id', row.id).eq('status', row.status).select('*').maybeSingle();
   if (error) throw error;
+  if (!saved) {
+    // The webhook and /kyc/status can arrive together: the other one saved it (and told the user).
+    const { data: current } = await supabaseAdmin.from(TABLE).select('*').eq('id', row.id).maybeSingle();
+    return current;
+  }
+  if (saved.status !== row.status && NOTICE[saved.status]) {
+    await notifyUserKey({ userId: saved.user_id, key: NOTICE[saved.status], type: 'identity_check' });
+  }
   return saved;
 }
 

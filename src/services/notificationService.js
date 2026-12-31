@@ -3,7 +3,7 @@
  */
 
 const { supabaseAdmin } = require('../config/supabase');
-const { getUserLang } = require('../utils/translate');
+const { t, getUserLang } = require('../utils/translate');
 const emailService = require('./emailService');
 const { channelsFor } = require('../config/notificationChannels');
 
@@ -98,6 +98,24 @@ async function notifyUser({
 }
 
 /**
+ * Same, with the text in the user's own language: notifications.<key>.title and
+ * .message in src/i18n. Never throws, so it can't undo the action it reports.
+ */
+async function notifyUserKey({ userId, key, vars = {}, type, referenceId = null }) {
+  try {
+    const { data } = await supabaseAdmin.from('profiles').select('language').eq('id', userId).maybeSingle();
+    const lang = getUserLang(data);
+    await notifyUser({
+      userId, type, referenceId,
+      title: t(`notifications.${key}.title`, lang, vars),
+      message: t(`notifications.${key}.message`, lang, vars),
+    });
+  } catch (err) {
+    console.error(`[notificationService] ${key} failed for ${userId}:`, err.message);
+  }
+}
+
+/**
  * Notify multiple users (e.g. booking completed for both parties).
  */
 async function notifyUsers(notifications) {
@@ -146,6 +164,7 @@ function alertAdmins(args) {
 
 module.exports = {
   notifyUser,
+  notifyUserKey,
   notifyUsers,
   notifyAdmins,
   alertAdmins,

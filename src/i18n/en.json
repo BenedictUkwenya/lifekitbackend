@@ -192,6 +192,26 @@
       "title": "The customer replied",
       "message": "The customer added their side to the report. Our team will decide soon."
     },
+    "identityApproved": {
+      "title": "ID check passed ✅",
+      "message": "Your identity is confirmed. Finish any remaining steps in Profile → Business Tools → Verification."
+    },
+    "identityReview": {
+      "title": "We are reviewing your ID",
+      "message": "Your ID check needs a closer look from our team. We will let you know, usually within 1 working day."
+    },
+    "identityRejected": {
+      "title": "ID check not passed",
+      "message": "We couldn't confirm your identity. Please try again in Profile → Business Tools → Verification, with a clear photo of your original passport, Georgian ID card or residence permit."
+    },
+    "providerApproved": {
+      "title": "You are verified 🎉",
+      "message": "Your provider account is approved. You can now publish your services."
+    },
+    "providerRejected": {
+      "title": "Verification needs changes",
+      "message": "Your verification was not approved: {{reason}}"
+    },
     "disputeDecided": {
       "title": "Dispute decided",
       "clientRefund": "We decided in your favour. Your booking fee is returned in full: {{amount}}.",
